@@ -130,6 +130,12 @@ protected:
   // MD5 hash of whole file and of first 16k
   FileHasher  filehasher;
 
+  // The last hash computed, and the window it was computed for
+  bool        hashcached;
+  u64         hashoffset;
+  u64         hashlength;
+  MD5Hash     hashcache;
+
 protected:
   // Fill the buffers with more data from disk
   // Set longfill = true to force fill the whole buffer
