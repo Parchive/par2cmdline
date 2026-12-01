@@ -330,6 +330,7 @@ protected:
   DiskFileMap               diskFileMap;
   std::mutex                diskFileMapMutex;        // Guards diskFileMap while files are verified in parallel.
   std::mutex                extraFilesMutex;         // Guards the caller's list of extra files.
+  std::mutex                blockClaimMutex;         // Held while a scan chooses and claims a source block.
 
   // The PAR2 files packets were read from, and whether each was read to its end
   std::map<const DiskFile*, bool> packetfiles;
