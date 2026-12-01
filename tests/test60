@@ -1,0 +1,70 @@
+#!/bin/sh
+
+execdir="$PWD"
+
+# valgrind tests memory usage.
+# wine allow for windows testing on linux
+if [ -n "${PARVALGRINDOPTS+set}" ]
+then
+    PARBINARY="valgrind $PARVALGRINDOPTS $execdir/par2"
+elif [ "`which wine`" != "" ] && [ -f "$execdir/par2.exe" ]
+then
+    PARBINARY="wine $execdir/par2.exe"
+else
+    PARBINARY="$execdir/par2"
+fi
+
+if [ -z "$srcdir" ] || [ "." = "$srcdir" ]; then
+  srcdir="$PWD"
+  TESTDATA="$srcdir/tests"
+else
+  srcdir="$PWD/$srcdir"
+  TESTDATA="$srcdir/tests"
+fi
+
+TESTROOT="$PWD"
+
+testname=$(basename $0)
+rm -f "$testname.log"
+rm -rf "run$testname"
+
+mkdir "run$testname" && cd "run$testname" || { echo "ERROR: Could not change to test directory" ; exit 1; } >&2
+banner="Reject a rename into place through a linked directory"
+dashes=`echo "$banner" | sed s/./-/g`
+banner="Repair from extra files holding blocks that two targets share"
+dashes=`echo "$banner" | sed s/./-/g`
+
+echo $dashes
+echo $banner
+echo $dashes
+
+# Two files of five 4 KiB blocks, equal except for one byte in the last block
+head -c 19456 /dev/zero | tr '\0' '\7' > common
+head -c 1023 /dev/zero | tr '\0' '\7' > tail
+{ cat common; printf '\1'; cat tail; } > a.bin.orig
+{ cat common; printf '\2'; cat tail; } > b.bin.orig
+cp a.bin.orig a.bin
+cp b.bin.orig b.bin
+
+$PARBINARY c -q -q -s4096 -c0 set.par2 a.bin b.bin >/dev/null || { echo "ERROR: could not create test recovery set" ; exit 1; } >&2
+rm a.bin b.bin
+
+for run in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+do
+  cp b.bin.orig x1.dat
+  cp a.bin.orig x2.dat
+
+  $PARBINARY r -q -T2 set.par2 x1.dat x2.dat > repair.log 2>&1 || { cat repair.log ; echo "ERROR: repair failed on run $run" ; exit 1; } >&2
+
+  cmp -s a.bin a.bin.orig || { echo "ERROR: a.bin does not match the original on run $run" ; exit 1; } >&2
+  cmp -s b.bin b.bin.orig || { echo "ERROR: b.bin does not match the original on run $run" ; exit 1; } >&2
+
+  rm -f a.bin b.bin x1.dat x2.dat
+done
+
+echo "Extra files with shared blocks repaired on every run"
+
+cd "$TESTROOT"
+rm -rf "run$testname"
+
+exit 0
