@@ -51,6 +51,9 @@ FileCheckSummer::FileCheckSummer(DiskFile   *_diskfile,
 , readoffset(0)
 , checksum(0)
 , filehasher(_computefilehashes)
+, hashcached(false)
+, hashoffset(0)
+, hashlength(0)
 {
   buffer = new char[(size_t)blocksize*2];
 }
@@ -67,6 +70,7 @@ bool FileCheckSummer::Start(u64 startoffset)
   hashesvalid = (startoffset == 0);
 
   currentoffset = readoffset = startoffset;
+  hashcached = false;
 
   tailpointer = outpointer = buffer;
   inpointer = &buffer[blocksize];
@@ -259,13 +263,7 @@ void FileHasher::GetHashes(u64 filesize, MD5Hash &hashfull, MD5Hash &hash16k) co
 // Compute and return the current hash
 MD5Hash FileCheckSummer::Hash(void)
 {
-  MD5Context context;
-  context.Update(outpointer, (size_t)blocksize);
-
-  MD5Hash hash;
-  context.Final(hash);
-
-  return hash;
+  return ShortHash(blocksize);
 }
 
 u32 FileCheckSummer::ShortChecksum(u64 blocklength)
@@ -284,6 +282,9 @@ u32 FileCheckSummer::ShortChecksum(u64 blocklength)
 
 MD5Hash FileCheckSummer::ShortHash(u64 blocklength)
 {
+  if (hashcached && hashoffset == currentoffset && hashlength == blocklength)
+    return hashcache;
+
   MD5Context context;
   context.Update(outpointer, (size_t)blocklength);
 
@@ -293,10 +294,12 @@ MD5Hash FileCheckSummer::ShortHash(u64 blocklength)
   }
 
   // Get the hash value
-  MD5Hash hash;
-  context.Final(hash);
+  context.Final(hashcache);
+  hashoffset = currentoffset;
+  hashlength = blocklength;
+  hashcached = true;
 
-  return hash;
+  return hashcache;
 }
 
 } // namespace par2
