@@ -22,6 +22,7 @@
 #include <fstream>
 #include <chrono>
 #include <iterator>
+#include <stdexcept>
 #include <stdlib.h>
 
 
@@ -3070,6 +3071,101 @@ int test33() {
   return failed;
 }
 
+// While one transfer buffer is being hashed, the creator can read the next.
+// Give the blocks different contents so that reordering or reusing a buffer
+// too soon changes the hashes checked by the verifier.
+int test34() {
+  const std::string name = "libpar2_test34";
+  const std::string first = name + "_a.data";
+  const std::string second = name + "_b.data";
+  const std::string index = name + ".par2";
+  const std::string volume = name + ".vol0+2.par2";
+  const size_t blocksize = 4096;
+
+  auto cleanup = [&]() {
+    for (const auto &file : {first, second, index, volume})
+      remove(file.c_str());
+  };
+  cleanup();
+  auto write = [](const std::string &file, size_t size) {
+    std::ofstream out(file, std::ios::binary);
+    for (size_t i = 0; i < size; ++i)
+      out.put((char)(i / 251 + i));
+  };
+  write(first, 8 * blocksize - 123);
+  write(second, 3 * blocksize + 77);
+
+  enum Action { Normal, Cancel, Fail, OutOfMemory };
+  struct TestHasher : ReferenceHasher {
+    TestHasher(Action action, Par2Creator *creator) : action(action), creator(creator) {}
+
+    void SubmitBlocks(const void *data, u32 count, size_t length) override {
+      if (++calls == 2) {
+        if (action == Cancel)
+          creator->Cancel();
+        if (action == Fail)
+          throw std::runtime_error("hash failed");
+      }
+      ReferenceHasher::SubmitBlocks(data, count, length);
+    }
+
+    void CollectBlocks(void *out, u32 count) override {
+      if (action == OutOfMemory && calls == 8)
+        throw std::bad_alloc();
+      ReferenceHasher::CollectBlocks(out, count);
+    }
+
+    Action action;
+    Par2Creator *creator;
+    u32 calls = 0;
+  };
+
+  int failed = 0;
+  for (Action action : {Normal, Cancel, Fail, OutOfMemory}) {
+    Par2Creator *handle = nullptr;
+    Backends backends;
+    backends.hasher = [&](const HasherConfig &) {
+      return std::make_unique<TestHasher>(action, handle);
+    };
+    Par2Creator creator("", backends);
+    handle = &creator;
+    creator.SetThreadCounts(2, 1);
+    // Fail on the final block, where only the last Wait can see the error.
+    if (action == OutOfMemory)
+      creator.SetSourceFiles({first});
+    else
+      creator.SetSourceFiles({first, second});
+    creator.SetBlockSize(blocksize);
+    creator.SetRecoveryBlockCount(2);
+    creator.SetRecoveryFileScheme(scUniform, 1);
+
+    const Result result = creator.Create(name);
+    if (action == Normal) {
+      Par2Verifier verifier("");
+      if (result != eSuccess || !DiskFile::FileExists(volume) ||
+          verifier.AddPar2File(index, true) != eSuccess || verifier.Verify() != eSuccess) {
+        std::cerr << "Could not verify the set created with deferred hashing" << std::endl;
+        failed = 1;
+      }
+      remove(index.c_str());
+      remove(volume.c_str());
+    } else {
+      const Result expected = action == Cancel ? eCancelled : action == Fail ? eLogicError : eMemoryError;
+      Par2Error error;
+      if (result != expected || DiskFile::FileExists(index) || DiskFile::FileExists(volume) ||
+          (action != Cancel && (!creator.GetLastError(&error) ||
+           error.code != (action == Fail ? ecInternalError : ecOutOfMemory)))) {
+        std::cerr << "Unexpected result or incomplete files after hash failure " << action << std::endl;
+        failed = 1;
+      }
+    }
+    if (failed)
+      break;
+  }
+  cleanup();
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3213,6 +3309,11 @@ int main() {
 
   if (test33()) {
     std::cerr << "FAILED: test33" << std::endl;
+    return 1;
+  }
+
+  if (test34()) {
+    std::cerr << "FAILED: test34" << std::endl;
     return 1;
   }
 
