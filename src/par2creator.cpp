@@ -131,7 +131,17 @@ try
   result = CreateOutputFiles();
 
   if (result == eSuccess)
-    result = ComputeRecoveryData();
+  {
+    try
+    {
+      result = ComputeRecoveryData();
+    }
+    catch (...)
+    {
+      DeleteIncompleteRecoveryFiles();
+      throw;
+    }
+  }
 
   if (result == eSuccess)
     result = WriteCriticalData();
@@ -1092,11 +1102,29 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
   std::vector<Par2CreatorSourceFile*>::iterator sourcefile = sourcefiles.begin();
   u32 sourceindex = 0;
 
+  // Hash one block while the processor uses it and the caller reads the next.
+  // Waiting before submitting another keeps each file in order and finishes
+  // with the old buffer before it comes round again.
+  static_assert(NUM_TRANSFER_BUFFERS >= 2, "Overlapping reads need two buffers");
+  TaskPool::Batch pending;
+  Par2CreatorSourceFile *hashfile = nullptr;
+  u32 hashindex = 0;
+  const void *hashdata = nullptr;
+  auto hash = [&](size_t) { hashfile->UpdateHashes(hashindex, hashdata, blocklength); };
+  std::unique_ptr<TaskPool> hashes;
+
+  // For small blocks the handoff can cost more than hashing on the caller.
+  constexpr size_t min_hash_block = 32 * 1024;
+  if (deferhashcomputation && totalthreads > 1 &&
+      sourceblockcount >= 4 && blocklength >= min_hash_block)
+    hashes = std::make_unique<TaskPool>(1);
+
   std::vector<DataBlock>::iterator sourceblock;
   u32 inputblock;
 
   DiskFile *lastopenfile = NULL;
   bool failed = false;
+  std::exception_ptr hasherror;
 
   // For each input block
   for ((sourceblock=sourceblocks.begin()),(inputblock=0);
@@ -1141,7 +1169,30 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
       assert(blockoffset == 0 && blocklength == blocksize);
       assert(sourcefile != sourcefiles.end());
 
-      (*sourcefile)->UpdateHashes(sourceindex, inputbuffer, blocklength);
+      try
+      {
+        if (hashes)
+        {
+          hashes->Wait(pending);
+          if (IsCancelled())
+            break;
+
+          hashfile = *sourcefile;
+          hashindex = sourceindex;
+          hashdata = inputbuffer;
+          hashes->Submit(pending, 0, 1, hash);
+        }
+        else
+        {
+          (*sourcefile)->UpdateHashes(sourceindex, inputbuffer, blocklength);
+        }
+      }
+      catch (...)
+      {
+        // Drain the processor before its matrix columns go out of scope.
+        hasherror = std::current_exception();
+        break;
+      }
     }
 
     // Look up the matrix column and process the data against every output block
@@ -1174,6 +1225,11 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
   {
     lastopenfile->Close();
   }
+
+  if (hasherror)
+    std::rethrow_exception(hasherror);
+  if (hashes)
+    hashes->Wait(pending);
 
   if (failed || IsCancelled())
     return false;
