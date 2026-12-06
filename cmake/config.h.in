@@ -24,6 +24,12 @@
 /* Define to 1 if you have the <ndir.h> header file, and it defines 'DIR'. */
 #cmakedefine HAVE_NDIR_H 1
 
+/* Define to 1 if you have the 'fallocate' function. */
+#cmakedefine HAVE_FALLOCATE 1
+
+/* Define to 1 if you have the 'posix_fadvise' function. */
+#cmakedefine HAVE_POSIX_FADVISE 1
+
 /* Define to 1 if you have the 'pread' function. */
 #cmakedefine HAVE_PREAD 1
 

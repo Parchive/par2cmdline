@@ -724,6 +724,30 @@ bool DiskFile::CreateParentDirectory(std::string _pathname)
   return true;
 }
 
+// Avoid an extra system call on small files.
+enum : u64 { large_file_threshold = 1024 * 1024 };
+
+// On Linux reserve the space up front when the filesystem supports it.
+// The file was opened with O_EXCL, so a successful allocation also sets
+// its exact length. Keep real allocation failures, including ENOSPC.
+static int AllocateFile(int fd, u64 size)
+{
+#if defined(__linux__) && defined(HAVE_FALLOCATE)
+  if (size >= large_file_threshold)
+  {
+    int result;
+    do
+    {
+      result = fallocate(fd, 0, 0, (OffsetType)size);
+    } while (result != 0 && errno == EINTR);
+
+    if (result == 0 || (errno != EOPNOTSUPP && errno != ENOSYS && errno != EINVAL))
+      return result;
+  }
+#endif
+  return ftruncate(fd, (OffsetType)size);
+}
+
 // Create new file on disk and make sure that there is enough
 // space on disk for it.
 bool DiskFile::Create(std::string _filename, u64 _filesize)
@@ -750,9 +774,10 @@ bool DiskFile::Create(std::string _filename, u64 _filesize)
     return false;
   }
 
-  if (ftruncate(fd, (OffsetType)_filesize))
+  if (AllocateFile(fd, _filesize))
   {
-    Failure(*this, ecFileCreateFailed, _filename) << "Could not set end of file of " << _filename << ": " << strerror(errno);
+    const int error = errno;
+    Failure(*this, ecFileCreateFailed, _filename) << "Could not allocate " << _filesize << " bytes for " << _filename << ": " << strerror(error);
 
     close(fd);
     fd = -1;
@@ -839,6 +864,11 @@ bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 
   struct stat st;
   modified = (0 == fstat(fd, &st)) ? ModifiedTime(st) : 0;
+
+#if defined(HAVE_POSIX_FADVISE) && defined(POSIX_FADV_SEQUENTIAL)
+  if (_filesize >= large_file_threshold)
+    (void)posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+#endif
 
   exists = true;
 

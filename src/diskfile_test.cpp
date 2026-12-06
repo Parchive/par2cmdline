@@ -924,6 +924,39 @@ int test8() {
   return 0;
 }
 
+// A large file has its final length after writing only the start, even on a
+// filesystem which cannot reserve space. Unwritten bytes must read as zero.
+int test9() {
+  const std::string name = "diskfile_test9.bin";
+  const u64 size = 1024 * 1024;
+  const char marker[] = "head";
+  remove(name.c_str());
+
+  DiskFile file;
+  if (!file.Create(name, size)) {
+    std::cerr << "Could not create the large file" << std::endl;
+    return 1;
+  }
+
+  bool ok = file.Write(0, marker, sizeof(marker));
+  file.Close();
+
+  if (ok && DiskFile::GetFileSize(name) == size && file.Open(name, size)) {
+    char first[sizeof(marker)] = {};
+    char last = 1;
+    ok = file.Read(0, first, sizeof(first)) && memcmp(first, marker, sizeof(first)) == 0 &&
+         file.Read(size - 1, &last, 1) && last == 0;
+    file.Close();
+  } else {
+    ok = false;
+  }
+
+  remove(name.c_str());
+  if (!ok)
+    std::cerr << "Unexpected length or contents of the large file" << std::endl;
+  return ok ? 0 : 1;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -955,6 +988,10 @@ int main() {
   }
   if (test8()) {
     std::cerr << "FAILED: test8" << std::endl;
+    return 1;
+  }
+  if (test9()) {
+    std::cerr << "FAILED: test9" << std::endl;
     return 1;
   }
 

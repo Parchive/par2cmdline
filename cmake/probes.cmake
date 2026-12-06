@@ -18,6 +18,7 @@
 ##  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
 include(CheckIncludeFileCXX)
 include(CheckStructHasMember)
 include(CheckSymbolExists)
@@ -55,6 +56,18 @@ if(NOT WIN32)
 
   check_struct_has_member("struct stat" st_mtim sys/stat.h HAVE_STRUCT_STAT_ST_MTIM LANGUAGE CXX)
   check_struct_has_member("struct stat" st_mtimespec sys/stat.h HAVE_STRUCT_STAT_ST_MTIMESPEC LANGUAGE CXX)
+
+  cmake_push_check_state()
+  list(APPEND CMAKE_REQUIRED_DEFINITIONS -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_LARGE_FILES)
+  check_cxx_source_compiles("
+#include <fcntl.h>
+int main() { return fallocate(-1, 0, 0, 0); }
+" HAVE_FALLOCATE)
+  check_cxx_source_compiles("
+#include <fcntl.h>
+int main() { return posix_fadvise(-1, 0, 0, POSIX_FADV_SEQUENTIAL); }
+" HAVE_POSIX_FADVISE)
+  cmake_pop_check_state()
 endif()
 
 set(PAR2_ATOMIC_PROGRAM "
