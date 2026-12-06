@@ -513,15 +513,28 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
   // For each source block, read once for every region it is present in
   for (u32 index = 0; index < sourceblockcount && !failed && !stopped; index++)
   {
-    DataBlock *copyblock = copyblocks[index];
-    const bool copies = 0 != copyblock && copyblock->IsSet();
-    const bool used = std::any_of(active.begin(), active.end(),
-                                  [index](const Active &part) {return part.region->present[index];});
     if (0 == readblocks[index])
       continue;
 
+    DataBlock *copyblock = copyblocks[index];
+    // Only the built-in processor can omit submissions. An application
+    // processor expects a contiguous sequence of input indices.
+    auto padding = [&](const Active &part) {
+      return !settings.processor && blockoffset > 0 &&
+             readblocks[index]->GetLength() <= blockoffset + part.skip;
+    };
+    const bool copies = 0 != copyblock && copyblock->IsSet() && copyblock->GetLength() > blockoffset;
+    const bool used = std::any_of(active.begin(), active.end(), [&](const Active &part) {
+      return part.region->present[index] && !padding(part);
+    });
+
     if (!copies && !used)
     {
+      for (Active &part : active)
+      {
+        if (part.region->present[index])
+          part.inputindex++;
+      }
       progress.Add(blocklength);
       continue;
     }
@@ -540,7 +553,12 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
 
     for (Active &part : active)
     {
-      if (part.region->present[index])
+      if (!part.region->present[index])
+        continue;
+
+      if (padding(part))
+        part.inputindex++;
+      else
         submit(part, (const u8*)inputbuffer + part.skip);
     }
 

@@ -1123,6 +1123,14 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     if (IsCancelled())
       break;
 
+    // ResetOutput already supplies zero for an empty pass. Application
+    // processors still expect the full input count offered above.
+    if (!backends.processor && blockoffset > 0 && sourceblock->GetLength() <= blockoffset)
+    {
+      progress.Add(blocklength);
+      continue;
+    }
+
     // Are we reading from a new file?
     if (lastopenfile != (*sourceblock).GetDiskFile())
     {
@@ -1191,7 +1199,7 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     progress.Add(blocklength);
 
     // Work out which source file the next block belongs to
-    if (++sourceindex >= (*sourcefile)->BlockCount())
+    if (deferhashcomputation && ++sourceindex >= (*sourcefile)->BlockCount())
     {
       sourceindex = 0;
       ++sourcefile;
