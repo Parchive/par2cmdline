@@ -19,7 +19,7 @@ try {
     Copy-Item "9MBones_crc_ok_orig" "9MBones_crc_ok"
 
     # Create PAR2 files
-    $exitCode = Invoke-Par2 -Arguments @("c", "-m500", "-r30", "-n1", "-v", "9MBones_crc_ok")
+    $exitCode = Invoke-Par2 -Arguments @("c", "-m500", "-r1", "-n1", "-v", "9MBones_crc_ok")
     if ($exitCode -ne 0) {
         Exit-TestWithError "create failed"
     }
