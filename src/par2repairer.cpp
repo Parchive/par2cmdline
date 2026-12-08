@@ -269,8 +269,10 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
   }
 
   // The file at the name the set records is matched in its own right, as a
-  // Verify matches it before a copy found under another name
+  // Verify matches it before a copy found under another name, and takes its
+  // blocks back from any file scanned before it
   DiskFile *copy = 0;
+  std::vector<DataBlock> heldelsewhere;
   if (0 != sourcefile)
   {
     sourcefile->SetTargetExists(true);
@@ -278,6 +280,16 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
 
     copy = sourcefile->GetCompleteFile();
     sourcefile->SetCompleteFile(0);
+
+    if (blocksallocated && sourcefile->GetDescriptionPacket() != 0)
+    {
+      auto block = sourcefile->SourceBlocks();
+      for (u32 i = 0; i < sourcefile->BlockCount(); ++i, ++block)
+      {
+        heldelsewhere.push_back(*block);
+        block->ClearLocation();
+      }
+    }
   }
 
   ProgressMeter<u64> progress(diskfile->FileSize(), phScanning, observer);
@@ -288,19 +300,31 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
 
   diskfile->Close();
 
-  if (0 != sourcefile && 0 == sourcefile->GetCompleteFile())
-    sourcefile->SetCompleteFile(copy);
-
   // Nothing is scanned again until the next file arrives, so the buffers are
   // given up rather than held against the memory a repair needs
   scanbuffers.Reset(0, 0);
 
   // A cancelled scan is discarded, leaving the file as if it had not been scanned
-  if (IsCancelled())
-  {
+  const bool cancelled = IsCancelled();
+  if (cancelled)
     DiscardScannedFile(diskfile);
-    return eCancelled;
+
+  // What the file did not take for itself stays with the files which held it
+  if (0 != sourcefile)
+  {
+    if (0 == sourcefile->GetCompleteFile())
+      sourcefile->SetCompleteFile(copy);
+
+    auto block = sourcefile->SourceBlocks();
+    for (size_t i = 0; i < heldelsewhere.size(); ++i, ++block)
+    {
+      if (!block->IsSet() && heldelsewhere[i].GetDiskFile() != 0)
+        block->SetLocation(heldelsewhere[i].GetDiskFile(), heldelsewhere[i].GetOffset());
+    }
   }
+
+  if (cancelled)
+    return eCancelled;
 
   return ScanOutcome();
 }
