@@ -38,3 +38,21 @@ jobs:
         cmake -S "$RUNNER_TEMP/par2cmdline-$version" -B "$RUNNER_TEMP/dist" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAR2_KEEP_ASSERTS=ON
         cmake --build "$RUNNER_TEMP/dist"
         ctest --test-dir "$RUNNER_TEMP/dist" --output-on-failure
+
+  build-check-linux-threads:
+    name: build-check-linux (${{ matrix.threads }} thread default)
+
+    strategy:
+      matrix:
+        threads: [1, 2]
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Build and test
+      run: |
+        cmake -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAR2_KEEP_ASSERTS=ON -DPAR2_DEFAULT_THREADS=${{ matrix.threads }}
+        cmake --build build-cmake
+        ctest --test-dir build-cmake --output-on-failure

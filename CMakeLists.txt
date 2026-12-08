@@ -42,6 +42,11 @@ option(PAR2_BUILD_TESTS "Build the test suite" ${PAR2_IS_TOP_LEVEL})
 option(PAR2_INSTALL "Generate the install rules" ${PAR2_IS_TOP_LEVEL})
 option(PAR2_KEEP_ASSERTS "Keep assert checks in optimised builds" OFF)
 option(PAR2_SYSTEM_CXXOPTS "Build against the system's cxxopts rather than the copy in libs" OFF)
+set(PAR2_DEFAULT_THREADS 0 CACHE STRING "Threads to use where no count is given, 0 for one per CPU")
+
+if(NOT PAR2_DEFAULT_THREADS MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "PAR2_DEFAULT_THREADS must be a whole number, not '${PAR2_DEFAULT_THREADS}'")
+endif()
 
 if(PAR2_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
