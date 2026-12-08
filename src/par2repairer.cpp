@@ -2692,6 +2692,8 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
     // lengths were set when the source file was given its data blocks.
     std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
 
+    std::lock_guard<std::mutex> claim(blockClaimMutex);
+
     for (u32 blocknumber=0; blocknumber<blockcount; ++blocknumber)
     {
       if (alignedmatch[blocknumber])
@@ -2814,6 +2816,17 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
     // Look for a match
     const VerificationHashEntry *currententry = verificationhashtable.FindMatch(nextentry, sourcefile, filechecksummer, duplicate);
 
+    // A match is chosen again under the claim lock, so that two files cannot
+    // both claim the same block
+    std::unique_lock<std::mutex> claim(blockClaimMutex, std::defer_lock);
+    if (currententry != 0 && blocksallocated)
+    {
+      claim.lock();
+      currententry = verificationhashtable.FindMatch(nextentry, sourcefile, filechecksummer, duplicate);
+      if (currententry == 0)
+        claim.unlock();
+    }
+
     // Did we find a match
     if (currententry != 0)
     {
@@ -2870,6 +2883,7 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
       {
         // Record the match
         currententry->SetBlock(diskfile, filechecksummer.Offset());
+        claim.unlock();
       }
 
       // Update the number of matches found
