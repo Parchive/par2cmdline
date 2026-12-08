@@ -54,7 +54,7 @@ echo $dashes
 # generate par2 from orig good file, copy that first
 cp 9MBones_crc_ok_orig 9MBones_crc_ok || { echo "ERROR: good copy failed" ; exit 1; } >&2
 # Create PAR2 files
-$PARBINARY c -m500  -r30 -n1 -v '9MBones_crc_ok' || { echo "ERROR: create failed" ; exit 1; } >&2
+$PARBINARY c -m500 -r1 -n1 -v '9MBones_crc_ok' || { echo "ERROR: create failed" ; exit 1; } >&2
 
 # replace with bitflipped bad copy
 cp 9MBones_crc_ok_bad 9MBones_crc_ok || { echo "ERROR: bad copy failed" ; exit 1; } >&2
