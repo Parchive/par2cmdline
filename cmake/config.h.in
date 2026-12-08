@@ -63,3 +63,7 @@
 /* Define WORDS_BIGENDIAN to 1 if your processor stores words with the most
    significant byte first (like Motorola and SPARC, unlike Intel). */
 #cmakedefine WORDS_BIGENDIAN 1
+
+/* The number of threads to use where no count is given, in place of one per
+   CPU. */
+#cmakedefine PAR2_DEFAULT_THREADS @PAR2_DEFAULT_THREADS@

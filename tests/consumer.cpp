@@ -767,12 +767,15 @@ int main()
       Check(again == damaged, "vouched blocks read back as found");
     }
 
-    // A file given to VerifyFile describes itself, even after a copy of it
+    // A file given to VerifyFile describes itself, even after a copy of it,
+    // whether its blocks are checked in place or only searched for
+    for (const par2::u32 threads : {1u, 2u})
     {
       const char *const copy = "consumer-copy.data";
       WriteData(copy, 0, 20000);
 
       par2::Par2Verifier fed("");
+      fed.SetThreadCounts(threads, 1);
       Check(par2::eSuccess == fed.AddPar2File(PARFILE), "AddPar2File for the fed set");
       Check(par2::eRepairPossible == fed.VerifyFile(copy), "VerifyFile for a copy under another name");
       par2::Par2VerifyResult copystatus{};
