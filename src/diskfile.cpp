@@ -131,6 +131,9 @@ bool DiskFile::CreateParentDirectory(std::string _pathname)
 // space on disk for it.
 bool DiskFile::Create(std::string _filename, u64 _filesize)
 {
+  if (storagefile)
+    return RefuseStored("created");
+
   assert(hFile == INVALID_HANDLE_VALUE);
 
   filename = _filename;
@@ -208,6 +211,9 @@ static OVERLAPPED Overlapped(const u64 offset)
 
 bool DiskFile::Write(u64 _offset, const void *buffer, size_t length, LengthType maxlength)
 {
+  if (storagefile)
+    return WriteStored(_offset, buffer, length);
+
   assert(hFile != INVALID_HANDLE_VALUE);
 
   while (length > 0) {
@@ -256,6 +262,9 @@ bool DiskFile::Write(u64 _offset, const void *buffer, size_t length, LengthType 
 
 bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 {
+  if (storagefile)
+    return OpenStored();
+
   assert(hFile == INVALID_HANDLE_VALUE);
 
   filename = _filename;
@@ -298,6 +307,9 @@ bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 
 bool DiskFile::OpenForUpdate(std::string *reason)
 {
+  if (storagefile)
+    return OpenStored();
+
   assert(hFile == INVALID_HANDLE_VALUE);
 
   auto refuse = [&](const std::string &why)
@@ -340,6 +352,9 @@ bool DiskFile::OpenForUpdate(std::string *reason)
 
 bool DiskFile::Read(u64 _offset, void *buffer, size_t length, LengthType maxlength)
 {
+  if (storagefile)
+    return ReadStored(_offset, buffer, length);
+
   assert(hFile != INVALID_HANDLE_VALUE);
 
   while (length > 0) {
@@ -388,6 +403,12 @@ bool DiskFile::Read(u64 _offset, void *buffer, size_t length, LengthType maxleng
 
 bool DiskFile::Close(void)
 {
+  if (storagefile)
+  {
+    storedopen = false;
+    return true;
+  }
+
   bool closed = true;
 
   if (hFile != INVALID_HANDLE_VALUE)
@@ -728,6 +749,9 @@ bool DiskFile::CreateParentDirectory(std::string _pathname)
 // space on disk for it.
 bool DiskFile::Create(std::string _filename, u64 _filesize)
 {
+  if (storagefile)
+    return RefuseStored("created");
+
   assert(fd < 0);
 
   filename = _filename;
@@ -768,6 +792,9 @@ bool DiskFile::Create(std::string _filename, u64 _filesize)
 
 bool DiskFile::Write(u64 _offset, const void *buffer, size_t length, LengthType maxlength)
 {
+  if (storagefile)
+    return WriteStored(_offset, buffer, length);
+
   assert(fd >= 0);
 
   if (_offset > (u64)MaxOffset)
@@ -817,6 +844,9 @@ bool DiskFile::Write(u64 _offset, const void *buffer, size_t length, LengthType 
 
 bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 {
+  if (storagefile)
+    return OpenStored();
+
   assert(fd < 0);
 
   filename = _filename;
@@ -849,6 +879,9 @@ bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 
 bool DiskFile::OpenForUpdate(std::string *reason)
 {
+  if (storagefile)
+    return OpenStored();
+
   assert(fd < 0);
 
   auto refuse = [&](const std::string &why)
@@ -890,6 +923,9 @@ bool DiskFile::OpenForUpdate(std::string *reason)
 
 bool DiskFile::Read(u64 _offset, void *buffer, size_t length, LengthType maxlength)
 {
+  if (storagefile)
+    return ReadStored(_offset, buffer, length);
+
   assert(fd >= 0);
 
   if (_offset > (u64)MaxOffset)
@@ -932,6 +968,12 @@ bool DiskFile::Read(u64 _offset, void *buffer, size_t length, LengthType maxleng
 
 bool DiskFile::Close(void)
 {
+  if (storagefile)
+  {
+    storedopen = false;
+    return true;
+  }
+
   bool closed = true;
 
   if (fd >= 0)
@@ -1224,8 +1266,55 @@ std::unique_ptr< std::list<std::string> > DiskFile::FindDirectories(std::string 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #endif
 
+DiskFile::DiskFile(ErrorLog *errorlog, std::string _filename, std::string _storedname,
+                   std::unique_ptr<StorageFile> _storagefile)
+: DiskFile(errorlog)
+{
+  filename = std::move(_filename);
+  storedname = std::move(_storedname);
+  storagefile = std::move(_storagefile);
+  filesize = storagefile->Size();
+}
+
+bool DiskFile::OpenStored(void)
+{
+  filesize = storagefile->Size();
+  exists = true;
+  storedopen = true;
+  return true;
+}
+
+bool DiskFile::ReadStored(u64 offset, void *buffer, size_t length)
+{
+  std::string reason;
+  if (storagefile->Read(offset, buffer, length, reason))
+    return true;
+
+  Failure(*this, ecFileReadFailed, filename) << "Could not read " << (u64)length << " bytes from " << storedname << " at offset " << offset << ": " << reason;
+  return false;
+}
+
+bool DiskFile::WriteStored(u64 offset, const void *buffer, size_t length)
+{
+  std::string reason;
+  if (storagefile->Write(offset, buffer, length, reason))
+    return true;
+
+  Failure(*this, ecFileWriteFailed, filename) << "Could not write " << (u64)length << " bytes to " << storedname << " at offset " << offset << ": " << reason;
+  return false;
+}
+
+bool DiskFile::RefuseStored(const char *what)
+{
+  Failure(*this, ecInternalError, filename) << storedname << " is held in storage and cannot be " << what;
+  return false;
+}
+
 bool DiskFile::Open(void)
 {
+  if (storagefile)
+    return OpenStored();
+
   std::string _filename = filename;
 
   return Open(_filename);
@@ -1233,6 +1322,9 @@ bool DiskFile::Open(void)
 
 bool DiskFile::Open(const std::string &_filename)
 {
+  if (storagefile)
+    return OpenStored();
+
   return Open(_filename, GetFileSize(_filename));
 }
 
@@ -1240,6 +1332,9 @@ bool DiskFile::Open(const std::string &_filename)
 
 bool DiskFile::Delete(void)
 {
+  if (storagefile)
+    return RefuseStored("deleted");
+
 #ifdef _WIN32
   assert(hFile == INVALID_HANDLE_VALUE);
 
@@ -1305,6 +1400,9 @@ void DiskFile::SplitRelativeFilename(std::string filename, std::string basepath,
 #ifdef _WIN32
 bool DiskFile::Rename(void)
 {
+  if (storagefile)
+    return RefuseStored("renamed");
+
   u32 index = 0;
   std::string newname;
   std::wstring wnewname;
@@ -1336,6 +1434,9 @@ bool DiskFile::Rename(void)
 #else
 bool DiskFile::Rename(void)
 {
+  if (storagefile)
+    return RefuseStored("renamed");
+
   u32 index = 0;
   std::string newname;
   struct stat st;
@@ -1425,6 +1526,9 @@ bool DiskFile::MoveTo(std::string _filename, std::string &reason)
 
 bool DiskFile::Rename(std::string _filename)
 {
+  if (storagefile)
+    return RefuseStored("renamed");
+
   if (!CreateParentDirectory(_filename))
     return false;
 
@@ -1439,6 +1543,12 @@ bool DiskFile::Rename(std::string _filename)
 
 bool DiskFile::Rename(std::string _filename, std::string &reason)
 {
+  if (storagefile)
+  {
+    reason = storedname + " is held in storage and cannot be renamed";
+    return RefuseStored("renamed");
+  }
+
   if (!CreateParentDirectory(_filename))
   {
     reason = "Could not create the directory for " + _filename;

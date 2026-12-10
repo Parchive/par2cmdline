@@ -144,6 +144,7 @@ set(PAR2_PUBLIC_HEADERS
   include/par2/hasher.h
   include/par2/libpar2.h
   include/par2/processor.h
+  include/par2/storage.h
   include/par2/types.h
 )
 
