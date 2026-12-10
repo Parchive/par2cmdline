@@ -287,20 +287,6 @@ public:
     fullhash = _fullhash;
   }
 
-  // A file held in storage which is not whole where it belongs, or 0
-  const Par2RepairerSourceFile *StoredNeedingRepair(void) const
-  {
-    for (u32 i = 0; i < sourcefiles.size() && i < mainpacket->RecoverableFileCount(); ++i)
-    {
-      const Par2RepairerSourceFile *sourcefile = sourcefiles[i];
-      if (0 != sourcefile && sourcefile->IsStored()
-          && (0 == sourcefile->GetCompleteFile() || sourcefile->GetCompleteFile() != sourcefile->GetTargetFile()))
-        return sourcefile;
-    }
-
-    return 0;
-  }
-
   Result Scan(const std::string &filename, const size_t memorylimit,
               const u32 _nthreads, const u32 _filethreads)
   {
@@ -355,8 +341,7 @@ public:
   Result Rebuild(const size_t memorylimit,
                  const u32 _nthreads,
                  const u32 _filethreads,
-                 const bool verifyafter,
-                 const bool inplacerepair)
+                 const bool verifyafter)
   {
     ClearLastError();
 
@@ -374,7 +359,7 @@ public:
 
     ApplyThreadCounts(_nthreads, _filethreads);
 
-    return RepairFiles(memorylimit, basepath, verifyafter, inplacerepair);
+    return RepairFiles(memorylimit, basepath, verifyafter);
   }
 
 private:
@@ -979,14 +964,6 @@ try
     return eLogicError;
   }
 
-  if (const Par2RepairerSourceFile *stored = impl->StoredNeedingRepair())
-  {
-    ReportError(state->lasterror, state->observer, ecStorageUnsupported,
-                "Repairing " + stored->FileName() + " is not supported while it is held in storage",
-                stored->TargetFileName());
-    return eLogicError;
-  }
-
   if (!impl->CanRepair())
   {
     state->lasterror = Par2Error();
@@ -1007,7 +984,7 @@ try
 
   state->repaired = true;
 
-  const Result result = impl->Rebuild(state->memorylimit, state->nthreads, state->filethreads, verifyafter, state->inplacerepair);
+  const Result result = impl->Rebuild(state->memorylimit, state->nthreads, state->filethreads, verifyafter);
 
   impl->ForgetDamagedRanges();
 

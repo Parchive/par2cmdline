@@ -40,4 +40,32 @@ DiskFile *OpenStoredFile(Storage &storage, ErrorLog &errorlog,
   return new DiskFile(&errorlog, pathname, name, std::move(file));
 }
 
+DiskFile *CreateStoredFile(Storage &storage, ErrorLog &errorlog,
+                           const std::string &name, const std::string &pathname, const u64 filesize)
+{
+  std::string reason;
+
+  // A file which already exists but was never scanned is not written over
+  if (storage.Open(name, reason))
+  {
+    errorlog.Record(ecNotVerified, "The file already exists but was not scanned", pathname);
+    return 0;
+  }
+
+  if (!reason.empty())
+  {
+    errorlog.Record(ecFileOpenFailed, "Could not open " + name + ": " + reason, pathname);
+    return 0;
+  }
+
+  std::unique_ptr<StorageFile> file = storage.Create(name, filesize, reason);
+  if (!file)
+  {
+    errorlog.Record(ecFileCreateFailed, "Could not create " + name + ": " + reason, pathname);
+    return 0;
+  }
+
+  return new DiskFile(&errorlog, pathname, name, std::move(file));
+}
+
 } // namespace par2

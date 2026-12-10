@@ -37,6 +37,11 @@ class ErrorLog;
 DiskFile *OpenStoredFile(Storage &storage, ErrorLog &errorlog,
                          const std::string &name, const std::string &pathname);
 
+// Create the file of that name in storage. Null, which is recorded, when it
+// already exists or could not be created.
+DiskFile *CreateStoredFile(Storage &storage, ErrorLog &errorlog,
+                           const std::string &name, const std::string &pathname, u64 filesize);
+
 } // namespace par2
 
 #endif // __STOREDFILE_H__

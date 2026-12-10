@@ -18,10 +18,12 @@
 //  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -29,6 +31,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "libpar2internal.h"
 
 #include <par2/libpar2.h>
 #include <par2/storage.h>
@@ -87,6 +91,8 @@ public:
   std::map<std::string, Entry> files;
   std::string failing;
   std::string failure;
+  bool corrupting = false;       // Whether Write changes a byte of what it is given
+  Par2Verifier *cancelling = 0;  // What Write cancels
 };
 
 class MemoryFile : public StorageFile
@@ -110,6 +116,11 @@ public:
     if (storage.Fails("Write", reason))
       return false;
     memcpy(&entry.data.at((size_t)(offset + length - 1)) - (length - 1), buffer, length);
+    if (storage.corrupting)
+      entry.data[(size_t)offset] ^= 1;
+
+    if (storage.cancelling)
+      storage.cancelling->Cancel();
 
     std::lock_guard<std::mutex> lock(entry.mutex);
     for (u64 block = offset / BLOCKSIZE; block * BLOCKSIZE < offset + length; ++block)
@@ -148,6 +159,47 @@ void WriteFile(const std::string &name, const std::string &content)
   file << content;
 }
 
+// Empty when there is no such file
+std::string ReadFile(const std::string &name)
+{
+  std::ifstream file(name.c_str(), std::ifstream::in | std::ifstream::binary);
+  return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+// The packets of a PAR2 file
+std::vector<std::string> ReadPackets(const std::string &name)
+{
+  const std::string content = ReadFile(name);
+  std::vector<std::string> packets;
+  for (size_t offset = 0; offset < content.size(); offset += packets.back().size())
+  {
+    PACKET_HEADER header;
+    memcpy(&header, &content.at(offset), sizeof(header));
+    packets.push_back(content.substr(offset, (size_t)(u64)header.length));
+  }
+  return packets;
+}
+
+bool IsPacket(const std::string &packet, const PACKETTYPE &type)
+{
+  return 0 == memcmp(&packet[offsetof(PACKET_HEADER, type)], &type, sizeof(type));
+}
+
+// Give a packet which was changed the length and hash it should have
+void Reseal(std::string &packet)
+{
+  leu64 length;
+  length = packet.size();
+  memcpy(&packet[offsetof(PACKET_HEADER, length)], &length, sizeof(length));
+
+  const size_t start = offsetof(PACKET_HEADER, setid);
+  MD5Context context;
+  context.Update(&packet[start], packet.size() - start);
+  MD5Hash hash;
+  context.Final(hash);
+  memcpy(&packet[offsetof(PACKET_HEADER, hash)], &hash, sizeof(hash));
+}
+
 bool EndsWith(const std::string &text, const std::string &end)
 {
   return text.size() >= end.size() && 0 == text.compare(text.size() - end.size(), end.size(), end);
@@ -160,7 +212,8 @@ public:
   TestSet(const std::vector<size_t> &sizes, const u32 recovery, const u32 threads)
     : par2file("storage.par2"), extra("storage_extra.data"), storage(std::make_shared<MemoryStorage>())
   {
-    disk = {par2file, "storage.vol0+" + std::to_string(recovery) + ".par2", extra};
+    par2files = {par2file, "storage.vol0+" + std::to_string(recovery) + ".par2"};
+    disk = {par2files[0], par2files[1], extra};
     for (size_t i = 0; i < sizes.size(); ++i)
     {
       names.push_back("storage_" + std::to_string(i) + ".data");
@@ -209,6 +262,51 @@ public:
 
   void Lose(size_t i) {Stored(i).exists = false;}
   void Damage(size_t i, size_t offset) {Stored(i).data[offset] ^= 0x5a;}
+  bool Whole(size_t i) {return Stored(i).exists && Stored(i).data == contents[i];}
+
+  // Have the set record a wrong hash for the whole of a file
+  void MisstateHash(size_t i) const
+  {
+    for (const auto &par2 : par2files)
+    {
+      std::string content;
+      for (std::string packet : ReadPackets(par2))
+      {
+        if (IsPacket(packet, filedescriptionpacket_type) && std::string::npos != packet.find(names[i]))
+        {
+          packet[offsetof(FILEDESCRIPTIONPACKET, hashfull)] ^= 1;
+          Reseal(packet);
+        }
+        content += packet;
+      }
+      WriteFile(par2, content);
+    }
+  }
+
+  // Have the set record another name for a file, which storage then holds it
+  // under, beside the one that describes it
+  void Rename(size_t i, const std::string &name)
+  {
+    std::string content = ReadFile(par2file);
+    for (std::string packet : ReadPackets(par2file))
+    {
+      if (!IsPacket(packet, filedescriptionpacket_type) || std::string::npos == packet.find(names[i]))
+        continue;
+
+      memcpy(&packet[offsetof(PACKET_HEADER, type)], &unicodefilenamepacket_type, sizeof(PACKETTYPE));
+      packet.resize(sizeof(UNICODEFILENAMEPACKET));
+      for (const char character : name)
+        packet += {character, '\0'};
+      packet.resize((packet.size() + 3) / 4 * 4);
+      Reseal(packet);
+      content += packet;
+    }
+    WriteFile(par2file, content);
+
+    storage->files.erase(names[i]);
+    names[i] = name;
+    Put(i, contents[i]);
+  }
 
   bool Untouched(void) const
   {
@@ -234,6 +332,7 @@ public:
   }
 
   const std::string par2file;
+  std::vector<std::string> par2files;
   const std::string extra;    // Somewhere to put an extra file
   std::vector<std::string> names;
   std::vector<std::string> contents;
@@ -267,7 +366,7 @@ private:
     }                                                                   \
   } while (0)
 
-// The files the observer was told of during a scan
+// The files the observer was told of during a scan, and what went wrong
 class Reports : public Par2Observer
 {
 public:
@@ -278,8 +377,18 @@ public:
       files.push_back(result);
   }
 
+  void OnError(const Par2Error &) override {++errors;}
+  void OnWarning(const Par2Warning &warning) override
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (warning.code == wcInPlaceIncomplete)
+      incomplete.push_back(warning.message);
+  }
+
   std::mutex mutex;
   std::vector<Par2FileResult> files;
+  std::atomic<u32> errors{0};
+  std::vector<std::string> incomplete;  // What was said of files left partly repaired
 };
 
 // Whole files verify through storage, and unread when their blocks are known
@@ -299,6 +408,11 @@ int test1(const u32 threads)
     CHECK(file.target && file.complete && EndsWith(file.localfilename, file.filename));
   for (size_t i = 0; i < 2; ++i)
     CHECK(set.Stored(i).holds == 1 && set.Stored(i).opens == 1);
+
+  const u32 reads = set.Stored(1).reads;
+  CHECK(set.verifier->SetKnownBlocks(set.names[1], std::vector<KnownBlock>(3, kbPresent)));
+  CHECK_RESULT(set.verifier->Verify(), eSuccess);
+  CHECK(set.Stored(0).reads == 0 && set.Stored(1).reads == reads);
 
   return 0;
 }
@@ -326,14 +440,24 @@ int test2(const u32 threads)
   CHECK(set.Numbers().renamedfilecount == 0 && set.Numbers().missingfilecount == 1);
   CHECK(set.Numbers().availableblockcount == 8);
 
+  std::remove(set.names[1].c_str());
+  CHECK_RESULT(set.verifier->Repair(), eSuccess);
+  CHECK(set.Whole(0) && set.Whole(1));
+  CHECK(ReadFile(set.extra) == set.contents[1] && ReadFile(set.names[1]).empty());
+
   return 0;
 }
 
-// Files fed one at a time are scanned through storage
+// Files fed one at a time are scanned through storage, and one which was not
+// fed is not written over
 int test3(const u32 threads)
 {
   TestSet set({4 * BLOCKSIZE, 2 * BLOCKSIZE}, 2, threads);
   CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+
+  CHECK_RESULT(set.verifier->VerifyFile(set.names[0]), eRepairPossible);
+  CHECK_RESULT(set.verifier->Repair(), eFileIOError);
+  CHECK(set.Failed(ecNotVerified, 1, "not scanned") && set.Untouched());
 
   CHECK_RESULT(set.verifier->VerifyFile(set.names[0]), eRepairPossible);
   CHECK_RESULT(set.verifier->VerifyFile(set.names[1]), eSuccess);
@@ -364,29 +488,41 @@ int test4(const u32 threads)
 // What the storage fails to do is reported with its reason and the file's name
 int test5(const u32 threads)
 {
-  const std::string reason = "the volume is offline";
+  const std::string reason = "the storage is offline";
   const struct
   {
+    bool repair;            // Whether it starts failing after the verify
+    bool missing;           // Whether the file is missing rather than damaged
     const char *operation;
     std::string failure;    // Empty to throw
     Result result;
     ErrorCode code;
   } cases[] = {
-    {"Holds",  "",     eLogicError,     ecInternalError},
-    {"Open",   reason, eRepairPossible, ecFileOpenFailed},
-    {"Read",   reason, eFileIOError,    ecFileReadFailed},
-    {"Read",   "",     eLogicError,     ecInternalError},
+    {false, false, "Holds",  "",     eLogicError,     ecInternalError},
+    {false, false, "Open",   reason, eRepairPossible, ecFileOpenFailed},
+    {false, false, "Read",   reason, eFileIOError,    ecFileReadFailed},
+    {false, false, "Read",   "",     eLogicError,     ecInternalError},
+    {true,  true,  "Open",   reason, eFileIOError,    ecFileOpenFailed},
+    {true,  true,  "Create", reason, eFileIOError,    ecFileCreateFailed},
+    {true,  false, "Write",  reason, eFileIOError,    ecFileWriteFailed},
+    {true,  true,  "Write",  "",     eLogicError,     ecInternalError},
   };
 
   for (const auto &c : cases)
   {
     TestSet set({4 * BLOCKSIZE}, 4, threads);
-    set.Damage(0, 0);
+    if (c.missing)
+      set.Lose(0);
+    else
+      set.Damage(0, 0);
+
     CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+    if (c.repair)
+      CHECK_RESULT(set.verifier->Verify(), eRepairPossible);
 
     set.storage->failing = c.operation;
     set.storage->failure = c.failure;
-    CHECK_RESULT(set.verifier->Verify(), c.result);
+    CHECK_RESULT(c.repair ? set.verifier->Repair() : set.verifier->Verify(), c.result);
 
     Par2Error error;
     CHECK(set.verifier->GetLastError(&error) && error.code == c.code);
@@ -396,15 +532,208 @@ int test5(const u32 threads)
   return 0;
 }
 
-// A repair which would have to write a stored file is refused
+// A stored file is repaired in place whether in-place repair is on or off, and
+// a disk file only when it is on, and neither before there are recovery blocks
 int test6(const u32 threads)
 {
-  TestSet set({4 * BLOCKSIZE}, 1, threads);
+  for (const bool inplace : {false, true})
+  {
+    TestSet set({4 * BLOCKSIZE + 300, 3 * BLOCKSIZE, BLOCKSIZE}, 2, threads);
+    set.Damage(0, 2 * BLOCKSIZE);
+    std::string damaged = set.contents[1];
+    damaged[5] ^= 1;
+    WriteFile(set.names[1], damaged);
+    set.storage->files.erase(set.names[1]);
+
+    set.verifier->SetInPlaceRepair(inplace);
+    CHECK_RESULT(set.verifier->AddPar2File(set.par2file, false), eSuccess);
+    CHECK_RESULT(set.verifier->Verify(), eRepairNotPossible);
+    CHECK_RESULT(set.verifier->Repair(), eRepairNotPossible);
+    CHECK(set.Untouched());
+
+    CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+    CHECK_RESULT(set.verifier->Repair(), eSuccess);
+    CHECK(set.Whole(0) && set.Stored(0).written == Blocks({2}));
+    CHECK(set.Whole(2) && set.Stored(2).written.empty());
+    CHECK(ReadFile(set.names[1]) == set.contents[1] && ReadFile(set.names[1] + ".1") == (inplace ? "" : damaged));
+    CHECK(set.verifier->GetBackupFiles().size() == (inplace ? 0 : 1) && set.verifier->GetRenamedFiles().empty());
+  }
+
+  return 0;
+}
+
+// A missing file is created and written whole, and one known to hold none of
+// its blocks is written whole without being read
+int test7(const u32 threads)
+{
+  TestSet set({3 * BLOCKSIZE + 7, 2 * BLOCKSIZE}, 6, threads);
+  set.Lose(0);
+  set.Put(1, std::string(2 * BLOCKSIZE, '\0'));
+
+  CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+  CHECK(set.verifier->SetKnownBlocks(set.names[1], std::vector<KnownBlock>(2, kbMissing)));
+  CHECK_RESULT(set.verifier->Verify(), eRepairPossible);
+  CHECK_RESULT(set.verifier->Repair(false), eSuccess);
+  CHECK(set.Whole(0) && set.Stored(0).creates == 1);
+  CHECK(set.Whole(1) && set.Stored(1).creates == 0 && set.Stored(1).reads == 0);
+
+  return 0;
+}
+
+// What cannot be repaired in place fails the repair before anything is written
+int test8(const u32 threads)
+{
+  enum Problem {LONGER, OTHERS, SHIFTED, MISHASHED};
+  const struct
+  {
+    Problem problem;
+    const char *reason;
+  } cases[] = {
+    {LONGER,    "size differs"},
+    {OTHERS,    "needed to repair"},   // It holds a file which is missing on disk
+    {SHIFTED,   "needed to repair"},   // It holds its own blocks out of place
+    {MISHASHED, "as a whole does not match"},
+  };
+
+  for (const auto &c : cases)
+  {
+    TestSet set({5 * BLOCKSIZE, 5 * BLOCKSIZE}, 6, threads);
+    if (c.problem == LONGER)
+      set.Put(1, set.contents[1] + "xyz");
+    else if (c.problem == OTHERS)
+      set.Put(1, set.contents[0]);
+    else if (c.problem == SHIFTED)
+      set.Put(1, set.contents[1].substr(100) + std::string(100, 'z'));
+    else
+      set.MisstateHash(1);
+
+    if (c.problem == OTHERS)
+      set.storage->files.erase(set.names[0]);
+    else
+      set.Damage(0, 0);
+
+    set.verifier->SetFullHash(true);
+    CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+    CHECK_RESULT(set.verifier->Verify(), eRepairPossible);
+    CHECK(set.Numbers().renamedfilecount == 0 && set.verifier->GetRenamedFiles().empty());
+    CHECK_RESULT(set.verifier->Repair(), eRepairNotPossible);
+    CHECK(set.Failed(ecNotRepairableInPlace, 1, c.reason) && set.Untouched());
+  }
+
+  return 0;
+}
+
+// A cancelled repair keeps the files it wrote to and created, and can be run
+// again
+int test9(const u32 threads)
+{
+  TestSet set({8 * BLOCKSIZE, 6 * BLOCKSIZE}, 8, threads);
+  set.Rename(1, "storage/1.data");
   set.Damage(0, 0);
+  set.Lose(1);
+  WriteFile(set.extra, set.contents[1]);
+
+  Reports reports;
+  set.verifier->SetObserver(&reports);
+  set.storage->cancelling = set.verifier.get();
+  CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+  CHECK_RESULT(set.verifier->Verify({set.extra}), eRepairPossible);
+  CHECK_RESULT(set.verifier->Repair(), eCancelled);
+  CHECK(!set.Stored(1).written.empty() && !set.Whole(0) && !set.Whole(1));
+  CHECK(reports.errors == 0 && reports.incomplete.size() == 2);
+  CHECK(std::string::npos != (reports.incomplete[0] + reports.incomplete[1]).find("\"" + set.names[1] + "\""));
+
+  set.storage->cancelling = 0;
+  set.verifier->ClearCancel();
+  CHECK_RESULT(set.verifier->Verify(), eRepairPossible);
+  CHECK_RESULT(set.verifier->Repair(), eSuccess);
+  CHECK(set.Whole(0) && set.Whole(1) && set.Stored(1).creates == 1);
+
+  return 0;
+}
+
+// Reading back what a repair wrote catches a storage which corrupts it
+int test10(const u32 threads)
+{
+  for (const bool missing : {true, false})
+  {
+    TestSet set({2 * BLOCKSIZE}, 2, threads);
+    if (missing)
+      set.Lose(0);
+    else
+      set.Damage(0, 0);
+
+    set.storage->corrupting = true;
+    CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+    CHECK_RESULT(set.verifier->Verify(), eRepairPossible);
+    CHECK_RESULT(set.verifier->Repair(), eRepairFailed);
+  }
+
+  return 0;
+}
+
+// Damaged ranges apply to a stored file with in-place repair off
+int test11(const u32 threads)
+{
+  TestSet set({4 * BLOCKSIZE}, 1, threads);
+  set.Damage(0, 10);
+  set.Damage(0, BLOCKSIZE + 2000);
+
+  CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+  CHECK(set.verifier->SetDamagedRanges(set.names[0], {Par2ByteRange{10, 1}, Par2ByteRange{BLOCKSIZE + 2000, 1}}));
+  CHECK_RESULT(set.verifier->Verify(), eRepairPossible);
+  CHECK(set.Numbers().recoveryblocksneeded == 1);
+  CHECK_RESULT(set.verifier->Repair(), eSuccess);
+  CHECK(set.Whole(0));
+
+  return 0;
+}
+
+// A stored file whose block hashes were lost is rebuilt whole, and a copy on
+// disk, which can only be matched as a whole, is not renamed into its place
+int test12(const u32 threads)
+{
+  for (const bool missing : {true, false})
+  {
+    TestSet set({5 * BLOCKSIZE}, 5, threads);
+    for (const std::string &name : set.par2files)
+    {
+      std::string content;
+      for (const std::string &packet : ReadPackets(name))
+        if (!IsPacket(packet, fileverificationpacket_type))
+          content += packet;
+      WriteFile(name, content);
+    }
+    if (missing)
+      set.Lose(0);
+    else
+      set.Damage(0, 0);
+    WriteFile(set.extra, set.contents[0]);
+
+    CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
+    CHECK_RESULT(set.verifier->Verify({set.extra}), eRepairPossible);
+    CHECK_RESULT(set.verifier->Repair(), eSuccess);
+    CHECK(set.Whole(0) && ReadFile(set.extra) == set.contents[0]);
+  }
+
+  return 0;
+}
+
+// A missing stored file is not looked for on disk under another name the set
+// records for it
+int test13(const u32 threads)
+{
+  TestSet set({3 * BLOCKSIZE}, 3, threads);
+  const std::string described = set.names[0];
+  set.Rename(0, "storage_unicode.data");
+  set.Lose(0);
+  WriteFile(described, set.contents[0]);
+
   CHECK_RESULT(set.verifier->AddPar2File(set.par2file), eSuccess);
   CHECK_RESULT(set.verifier->Verify(), eRepairPossible);
-  CHECK_RESULT(set.verifier->Repair(), eLogicError);
-  CHECK(set.Failed(ecStorageUnsupported, 0, "Repairing") && set.Untouched());
+  CHECK(set.Numbers().missingfilecount == 1 && set.Numbers().availableblockcount == 0);
+  CHECK_RESULT(set.verifier->Repair(), eSuccess);
+  CHECK(set.Whole(0) && ReadFile(described) == set.contents[0]);
 
   return 0;
 }
@@ -413,7 +742,7 @@ int test6(const u32 threads)
 
 int main()
 {
-  int (*const tests[])(u32) = {test1, test2, test3, test4, test5, test6};
+  int (*const tests[])(u32) = {test1, test2, test3, test4, test5, test6, test7, test8, test9, test10, test11, test12, test13};
 
   for (const u32 threads : {1u, 2u, 0u})
   {
