@@ -128,6 +128,9 @@ typedef enum ErrorCode
                                 // file held in storage, and the message says
                                 // which
 
+  ecNotRepairableInPlace = 18,  // A file held in storage cannot be repaired in
+                                // place, and the message says why
+
 } ErrorCode;
 
 
@@ -601,7 +604,8 @@ public:
   // Write the rebuilt blocks of a damaged file back into it, the -i option,
   // rather than writing a new copy. A file which cannot be repaired that way is
   // written as a new copy, with wcNotRepairedInPlace saying why, as is every
-  // file while data skipping is on. Applies to Repair.
+  // file while data skipping is on. A file held in storage is repaired in
+  // place whatever this says. Applies to Repair.
   void SetInPlaceRepair(const bool enabled);
 
   // How much detail of the work the observer is given through OnDetail. None
@@ -696,6 +700,14 @@ public:
   // written over: the repair fails with eFileIOError and ecNotVerified, naming
   // it.
   //
+  // A file held in storage is only ever written in place, through its
+  // StorageFile, and one that does not exist is made with Storage::Create. It
+  // is never backed up, renamed or deleted, and a failed repair leaves it with
+  // whatever was written. One which cannot be repaired in place, because its
+  // size differs from the set's, it holds blocks another file needs, or its
+  // blocks are intact but its hash does not match, fails the repair with
+  // eRepairNotPossible and ecNotRepairableInPlace before anything is written.
+  //
   // A complete copy of a file found under another name is renamed into place
   // when it is inside the base path. One outside the base path, or one which
   // cannot be renamed, is copied into place instead and left where it is.
@@ -717,9 +729,9 @@ public:
 
   // Ask the work in progress to stop, from any thread. Verify or Repair then
   // returns eCancelled, having removed any partly written files, apart from
-  // those being repaired in place, which are kept as they are. A repair which
-  // has already written every block keeps the files it rebuilt, unchecked. The
-  // request stays in force until ClearCancel.
+  // those being repaired in place and those held in storage, which are kept as
+  // they are. A repair which has already written every block keeps the files
+  // it rebuilt, unchecked. The request stays in force until ClearCancel.
   void Cancel(void);
   void ClearCancel(void);
 
