@@ -191,6 +191,18 @@ protected:
   // Set up the tables a scan needs, once
   bool PrepareForScanning(void);
 
+  // Ask the storage which source files it holds, unless it has been asked
+  // since the packets were prepared and again is false
+  void ResolveStorage(const bool again);
+
+  // Refuse the options a stored file cannot be scanned with, recording which
+  bool RefuseForStorage(const bool renameonly);
+
+  // Open the file at pathname, through the storage when it holds the source
+  // file. Null when it does not exist, and when it could not be opened, which
+  // is recorded.
+  DiskFile *OpenSourceFile(Par2RepairerSourceFile *sourcefile, const std::string &pathname);
+
   // Forget what a scan of this file found: the blocks it supplied and its
   // place as a target or complete file
   void DiscardScannedFile(DiskFile *diskfile);
@@ -365,6 +377,7 @@ protected:
   u32                       windowtable[256];        // Table for sliding CRCs
 
   bool                            scanningprepared;        // Whether the tables a scan needs have been built
+  bool                            storageresolved;         // Whether the storage has been asked which files it holds
   bool                            blockverifiable;         // Whether and files can be verified at the block level
   VerificationHashTable           verificationhashtable;   // Hash table for block verification
   std::list<Par2RepairerSourceFile*>   unverifiablesourcefiles; // Files that are not block verifiable

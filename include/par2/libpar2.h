@@ -124,6 +124,10 @@ typedef enum ErrorCode
   ecRecoveryUnsolvable = 16,    // The recovery blocks a repair has are enough in
                                 // number but cannot rebuild the missing blocks
 
+  ecStorageUnsupported = 17,    // An option or operation cannot be used with a
+                                // file held in storage, and the message says
+                                // which
+
 } ErrorCode;
 
 
