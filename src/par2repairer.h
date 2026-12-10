@@ -243,6 +243,17 @@ protected:
   // Set up the tables a scan needs, once
   bool PrepareForScanning(void);
 
+  // Ask the storage which source files it holds
+  void ResolveStorage(void);
+
+  // Refuse the options a stored file cannot be scanned with, recording which
+  bool RefuseForStorage(const bool renameonly);
+
+  // Open the file at pathname, through the storage when it holds the source
+  // file. Null when it does not exist, and when it could not be opened, which
+  // is recorded.
+  DiskFile *OpenSourceFile(Par2RepairerSourceFile *sourcefile, const std::string &pathname);
+
   // Forget what a scan of this file found: the blocks it supplied and its
   // place as a target or complete file
   void DiscardScannedFile(DiskFile *diskfile);

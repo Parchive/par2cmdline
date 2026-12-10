@@ -115,6 +115,9 @@ public:
   // Does the file exist
   bool Exists(void) const {return exists;}
 
+  // Whether the file is held in storage
+  bool IsStored(void) const {return storagefile != nullptr;}
+
   // Rename the file
   bool Rename(void); // Pick a filename automatically
   bool Rename(std::string filename);
