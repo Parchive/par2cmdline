@@ -79,6 +79,7 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , sourceblocks()
 , targetblocks()
 , scanningprepared(false)
+, storageresolved(false)
 , blockverifiable(false)
 , verificationhashtable()
 , unverifiablesourcefiles()
@@ -175,6 +176,76 @@ bool Par2Repairer::PrepareForScanning(void)
   return true;
 }
 
+void Par2Repairer::ResolveStorage(const bool again)
+{
+  if (storageresolved && !again)
+    return;
+
+  for (auto *sourcefile : sourcefiles)
+  {
+    if (0 == sourcefile || 0 == sourcefile->GetDescriptionPacket())
+      continue;
+
+    sourcefile->SetStored(backends.storage && backends.storage->Holds(sourcefile->FileName()));
+  }
+
+  storageresolved = true;
+}
+
+bool Par2Repairer::RefuseForStorage(const bool renameonly)
+{
+  if (!skipdata && !renameonly)
+    return false;
+
+  for (auto *sourcefile : sourcefiles)
+  {
+    if (0 == sourcefile || !sourcefile->IsStored())
+      continue;
+
+    errorlog.Record(ecStorageUnsupported,
+                    std::string(skipdata ? "Data skipping" : "Rename-only matching") + " cannot be used with a file held in storage",
+                    sourcefile->TargetFileName());
+    return true;
+  }
+
+  return false;
+}
+
+DiskFile *Par2Repairer::OpenSourceFile(Par2RepairerSourceFile *sourcefile, const std::string &pathname)
+{
+  if (0 == sourcefile || !sourcefile->IsStored())
+  {
+    auto *diskfile = new DiskFile(&errorlog);
+    if (diskfile->Open(pathname))
+      return diskfile;
+
+    delete diskfile;
+    return 0;
+  }
+
+  const std::string name = sourcefile->FileName();
+
+  std::string reason;
+  std::unique_ptr<StorageFile> file = backends.storage->Open(name, reason);
+  if (!file)
+  {
+    if (!reason.empty())
+      errorlog.Record(ecFileOpenFailed, "Could not open " + name + ": " + reason, sourcefile->TargetFileName());
+
+    return 0;
+  }
+
+  return StoredDiskFile(sourcefile, std::move(file));
+}
+
+DiskFile *Par2Repairer::StoredDiskFile(Par2RepairerSourceFile *sourcefile, std::unique_ptr<StorageFile> file)
+{
+  auto *diskfile = new DiskFile(&errorlog, sourcefile->TargetFileName(), sourcefile->FileName(), std::move(file));
+  diskfile->Open();
+
+  return diskfile;
+}
+
 void Par2Repairer::DiscardScannedFile(DiskFile *diskfile)
 {
   for (auto *sourcefile : sourcefiles)
@@ -226,6 +297,11 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
     return eLogicError;
   }
 
+  ResolveStorage(false);
+
+  if (RefuseForStorage(false))
+    return eInvalidCommandLineArguments;
+
   const std::string pathname = DiskFile::GetCanonicalPathname(filename);
 
   DiskFile *previous = diskFileMap.Find(pathname);
@@ -252,12 +328,9 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
   auto expected = sourcefilesbytarget.find(pathname);
   Par2RepairerSourceFile *sourcefile = (expected == sourcefilesbytarget.end()) ? 0 : expected->second;
 
-  auto *diskfile = new DiskFile(&errorlog);
-  if (!diskfile->Open(pathname))
-  {
-    delete diskfile;
+  DiskFile *diskfile = OpenSourceFile(sourcefile, pathname);
+  if (0 == diskfile)
     return ScanOutcome();
-  }
 
   if (!diskFileMap.Insert(diskfile))
   {
@@ -358,6 +431,11 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
     return eLogicError;
   }
 
+  ResolveStorage(true);
+
+  if (RefuseForStorage(renameonly))
+    return eInvalidCommandLineArguments;
+
   ResetScanBuffers(std::max(sourcefiles.size(), extrafiles.size()));
 
   // Attempt to verify all of the source files
@@ -399,8 +477,11 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
 
   ApplyMemoryLimit(memorylimit);
 
-  if (inplacerepair)
-    OpenInPlaceTargetFiles();
+  if (!OpenInPlaceTargetFiles(inplacerepair))
+  {
+    DeleteIncompleteTargetFiles();
+    return eRepairNotPossible;
+  }
 
   // Rename any damaged or missnamed target files.
   if (!RenameTargetFiles(basepath))
@@ -864,6 +945,7 @@ Result Par2Repairer::PreparePackets(void)
   sourcefiles.clear();
   sourcefilesbyname.clear();
   sourcefilesbytarget.clear();
+  storageresolved = false;
 
   // Check that the packets are consistent and discard any that are not
   if (!CheckPacketConsistency())
@@ -1942,16 +2024,14 @@ bool Par2Repairer::VerifySourceFiles(const std::string &basepath, std::vector<st
       }
     }
 
-    auto *diskfile = new DiskFile(&errorlog);
+    DiskFile *diskfile = OpenSourceFile(sourcefile, file);
 
     // Does the target file exist
-    if (!diskfile->Open(file))
+    if (0 == diskfile)
     {
-      // The file does not exist.
-      delete diskfile;
-
       // One under another name the set gives it is found by the scan of the
-      // extra files, and renamed by a repair
+      // extra files, and renamed by a repair, unless it is stored
+      if (!sourcefile->IsStored())
       {
         std::lock_guard<std::mutex> lock(extraFilesMutex);
         for (const auto &other : sourcefile->OtherFileNames())
@@ -2059,6 +2139,11 @@ bool Par2Repairer::VerifyExtraFiles(const std::vector<std::string> &extrafiles, 
       if (!IsPar2Filename(filename))
       {
         filename = DiskFile::GetCanonicalPathname(filename);
+
+        // Never the path of a stored file
+        auto expected = sourcefilesbytarget.find(filename);
+        if (expected != sourcefilesbytarget.end() && expected->second->IsStored())
+          return;
 
         // Has this file already been dealt with
         bool b;
@@ -2276,6 +2361,7 @@ bool Par2Repairer::MatchDataFile(DiskFile *diskfile, Par2RepairerSourceFile *&so
 
       // Does the file match
       if (sourcefile->GetCompleteFile() == 0 &&
+          (!sourcefile->IsStored() || sourcefile->GetTargetFile() == diskfile) &&
           diskfile->FileSize() == sourcefile->GetDescriptionPacket()->FileSize() &&
           hash16k == sourcefile->GetDescriptionPacket()->Hash16k() &&
           hashfull == sourcefile->GetDescriptionPacket()->HashFull())
@@ -3037,6 +3123,9 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
     {
       matchtype = ePartialMatch;
     }
+
+    if (matchtype == eFullMatch && sourcefile->IsStored() && sourcefile->GetTargetFile() != diskfile)
+      matchtype = ePartialMatch;
   }
   else
   {
@@ -3190,11 +3279,13 @@ static bool AtOwnOffset(const DataBlock &block, const DiskFile *targetfile, cons
 }
 
 // Open for update each damaged file which holds no data but its own blocks at
-// their own offsets, with target blocks for only the blocks it is missing
-void Par2Repairer::OpenInPlaceTargetFiles(void)
+// their own offsets, with target blocks for only the blocks it is missing:
+// every stored file, and disk files when inplacerepair is set. False, which is
+// recorded, when a stored file cannot be repaired in place.
+bool Par2Repairer::OpenInPlaceTargetFiles(const bool inplacerepair)
 {
   if (!blocksallocated)
-    return;
+    return true;
 
   const u32 recoverable = mainpacket->RecoverableFileCount();
 
@@ -3229,16 +3320,19 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
     }
   }
 
+  // Why each damaged file cannot be repaired in place, empty when it can
+  std::vector<std::pair<Par2RepairerSourceFile*, std::string> > candidates;
+
   for (u32 filenumber=0; filenumber<recoverable && filenumber<sourcefiles.size(); ++filenumber)
   {
     Par2RepairerSourceFile *sourcefile = sourcefiles[filenumber];
     if (sourcefile == 0
         || !sourcefile->GetTargetExists()
-        || sourcefile->GetTargetFile() == sourcefile->GetCompleteFile())
+        || sourcefile->GetTargetFile() == sourcefile->GetCompleteFile()
+        || (!inplacerepair && !sourcefile->IsStored()))
       continue;
 
     DiskFile *targetfile = sourcefile->GetTargetFile();
-    const u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
 
     u32 blockstowrite = 0;
     std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
@@ -3249,10 +3343,9 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
     }
 
     std::string reason;
-    std::string openfailure;
     if (skipdata)
       reason = "data skipping may have missed some of its blocks";
-    else if (targetfile->FileSize() != filesize)
+    else if (targetfile->FileSize() != sourcefile->GetDescriptionPacket()->FileSize())
       reason = "its size differs from the original";
     else if (sourcefile->GetCompleteFile() != 0)
       reason = "an undamaged copy of it exists under another name";
@@ -3262,17 +3355,37 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
       reason = "it holds data that is needed to repair a file";
     else if (blockstowrite == 0)
       reason = "its blocks are intact but the file as a whole does not match";
-    else if (blockstowrite == sourcefile->BlockCount())
+    else if (blockstowrite == sourcefile->BlockCount() && !sourcefile->IsStored())
       reason = "none of its blocks were found in it";
-    else if (!targetfile->OpenForUpdate(&openfailure))
-      reason = "it could not be opened for writing: " + openfailure;
 
-    std::string path;
-    std::string name;
-    DiskFile::SplitFilename(targetfile->FileName(), path, name);
+    if (!reason.empty() && sourcefile->IsStored())
+    {
+      errorlog.Record(ecNotRepairableInPlace,
+                      "Cannot repair " + sourcefile->FileName() + " in place because " + reason,
+                      targetfile->FileName());
+      return false;
+    }
+
+    candidates.push_back(std::make_pair(sourcefile, reason));
+  }
+
+  for (auto &candidate : candidates)
+  {
+    Par2RepairerSourceFile *sourcefile = candidate.first;
+    std::string &reason = candidate.second;
+    DiskFile *targetfile = sourcefile->GetTargetFile();
+    const u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
+
+    std::string openfailure;
+    if (reason.empty() && !targetfile->OpenForUpdate(&openfailure))
+      reason = "it could not be opened for writing: " + openfailure;
 
     if (!reason.empty())
     {
+      std::string path;
+      std::string name;
+      DiskFile::SplitFilename(targetfile->FileName(), path, name);
+
       errorlog.Warn(wcNotRepairedInPlace,
                     "Cannot repair \"" + name + "\" in place because "
                     + reason + ".  A new copy will be written.",
@@ -3280,7 +3393,7 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
       continue;
     }
 
-    sb = sourcefile->SourceBlocks();
+    std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
     std::vector<DataBlock>::iterator tb = sourcefile->TargetBlocks();
     for (u32 blocknumber=0; blocknumber<sourcefile->BlockCount(); ++blocknumber, ++sb, ++tb)
     {
@@ -3295,6 +3408,8 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
     inplacefiles.insert(targetfile);
     verifylist.push_back(sourcefile);
   }
+
+  return true;
 }
 
 // Rename any damaged or missnamed target files.
@@ -3311,6 +3426,7 @@ bool Par2Repairer::RenameTargetFiles(const std::string &basepath)
     {
       // If the target file exists but is not a complete version of the file
       if (sourcefile->GetTargetExists() &&
+          !sourcefile->IsStored() &&
           sourcefile->GetTargetFile() != sourcefile->GetCompleteFile() &&
           0 == inplacefiles.count(sourcefile->GetTargetFile()))
       {
@@ -3392,6 +3508,7 @@ bool Par2Repairer::RenameTargetFiles(const std::string &basepath)
       // If there is no targetfile and there is a complete version. One outside
       // the base path is copied into place instead.
       if (sourcefile->GetTargetFile() == 0 &&
+          !sourcefile->IsStored() &&
           sourcefile->GetCompleteFile() != 0 &&
           0 == sourcefile->GetCompleteFile()->FileName().compare(0, basepath.length(), basepath))
       {
@@ -3454,6 +3571,49 @@ bool Par2Repairer::RenameTargetFiles(const std::string &basepath)
   return true;
 }
 
+// Create a missing stored file through the storage
+DiskFile *Par2Repairer::CreateStoredFile(Par2RepairerSourceFile *sourcefile)
+{
+  const std::string name = sourcefile->FileName();
+
+  std::string reason;
+  std::unique_ptr<StorageFile> file = backends.storage->Create(name, sourcefile->GetDescriptionPacket()->FileSize(), reason);
+  if (!file)
+  {
+    errorlog.Record(ecFileCreateFailed, "Could not create " + name + ": " + reason, sourcefile->TargetFileName());
+    return 0;
+  }
+
+  return StoredDiskFile(sourcefile, std::move(file));
+}
+
+// Create a missing file on disk under the base path
+DiskFile *Par2Repairer::CreateDiskFile(const std::string &filename, const u64 filesize)
+{
+  // A directory which is a link would put the file outside the basepath
+  if (DiskFile::HasLinkedDirectory(basepath, filename))
+  {
+    errorlog.Record(ecFileCreateFailed, "A directory on the way to it is a link", filename);
+    return 0;
+  }
+
+  // A file which already exists but was never scanned is not written over
+  if (DiskFile::FileExists(filename))
+  {
+    errorlog.Record(ecNotVerified, "The file already exists but was not scanned", filename);
+    return 0;
+  }
+
+  auto *targetfile = new DiskFile(&errorlog);
+  if (!targetfile->Create(filename, filesize))
+  {
+    delete targetfile;
+    return 0;
+  }
+
+  return targetfile;
+}
+
 // Work out which files are being repaired, create them, and allocate
 // target DataBlocks to them, and remember them for later verification.
 bool Par2Repairer::CreateTargetFiles(void)
@@ -3470,32 +3630,14 @@ bool Par2Repairer::CreateTargetFiles(void)
       // If the file does not exist
       if (!sourcefile->GetTargetExists())
       {
-        auto *targetfile = new DiskFile(&errorlog);
         std::string filename = sourcefile->TargetFileName();
         u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
 
-        // A directory which is a link would put the file outside the basepath
-        if (DiskFile::HasLinkedDirectory(basepath, filename))
-        {
-          errorlog.Record(ecFileCreateFailed, "A directory on the way to it is a link", filename);
-          delete targetfile;
+        DiskFile *targetfile = sourcefile->IsStored()
+                               ? CreateStoredFile(sourcefile)
+                               : CreateDiskFile(filename, filesize);
+        if (0 == targetfile)
           return false;
-        }
-
-        // A file which already exists but was never scanned is not written over
-        if (DiskFile::FileExists(filename))
-        {
-          errorlog.Record(ecNotVerified, "The file already exists but was not scanned", filename);
-          delete targetfile;
-          return false;
-        }
-
-        // Create the target file
-        if (!targetfile->Create(filename, filesize))
-        {
-          delete targetfile;
-          return false;
-        }
 
         // This file is now the target file
         sourcefile->SetTargetExists(true);
@@ -4218,6 +4360,16 @@ bool Par2Repairer::DeleteIncompleteTargetFiles(void)
                         " overwritten, so the same repair can safely be run again.",
                         targetfile->FileName());
         }
+
+        ++sf;
+        continue;
+      }
+
+      // A stored file is never deleted
+      if (sourcefile->IsStored())
+      {
+        if (targetfile->IsOpen())
+          targetfile->Close();
 
         ++sf;
         continue;

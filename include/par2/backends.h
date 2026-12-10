@@ -26,6 +26,7 @@
 
 #include <par2/processor.h>
 #include <par2/hasher.h>
+#include <par2/storage.h>
 #include <par2/types.h>
 
 namespace par2
@@ -48,11 +49,13 @@ struct HasherConfig
 };
 
 // The implementations an application supplies. A factory left empty selects the
-// one built into par2cmdline.
+// one built into par2cmdline. A storage left empty keeps every data file on
+// disk; Par2Creator and PAR1 sets ignore it.
 struct Backends
 {
   std::function<std::unique_ptr<Processor>(const ProcessorConfig &)> processor;
   std::function<std::unique_ptr<Hasher>(const HasherConfig &)>       hasher;
+  std::shared_ptr<Storage>                                           storage;
 };
 
 } // namespace par2

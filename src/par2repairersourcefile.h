@@ -103,6 +103,10 @@ public:
   // Get the first target DataBlock for the file
   std::vector<DataBlock>::iterator TargetBlocks(void) const {return targetblocks;}
 
+  // Set/Get whether the application's storage holds the file
+  void SetStored(bool _stored) {stored = _stored;}
+  bool IsStored(void) const {return stored;}
+
   // Set/Get "filesize on disk" needed for mt progress line
   void SetDiskFileSize();
   u64 DiskFileSize(void) const {return diskfilesize;}
@@ -125,6 +129,7 @@ protected:
   std::string                  targetfilename;      // The filename of the target file
   std::vector<std::string>     otherfilenames;      // Where else the file may be on disk
   u64                          diskfilesize;        // The filesize of sourcefile on disk
+  bool                         stored;              // Whether a storage holds the file
 };
 
 } // namespace par2

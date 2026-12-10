@@ -51,6 +51,7 @@ Par2RepairerSourceFile::Par2RepairerSourceFile(DescriptionPacket *_descriptionpa
   completefile = 0;
 
   diskfilesize = 0;
+  stored = false;
 }
 
 Par2RepairerSourceFile::~Par2RepairerSourceFile(void)
@@ -218,7 +219,7 @@ bool Par2RepairerSourceFile::SetBlockCount(u64 blocksize)
 
 void Par2RepairerSourceFile::SetDiskFileSize()
 {
-  diskfilesize = DiskFile::GetFileSize(targetfilename);
+  diskfilesize = stored ? descriptionpacket->FileSize() : DiskFile::GetFileSize(targetfilename);
 }
 
 } // namespace par2

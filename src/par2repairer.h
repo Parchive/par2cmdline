@@ -191,6 +191,21 @@ protected:
   // Set up the tables a scan needs, once
   bool PrepareForScanning(void);
 
+  // Ask the storage which source files it holds, unless it has been asked
+  // since the packets were prepared and again is false
+  void ResolveStorage(const bool again);
+
+  // Refuse the options a stored file cannot be scanned with, recording which
+  bool RefuseForStorage(const bool renameonly);
+
+  // Open the file at pathname, through the storage when it holds the source
+  // file. Null when it does not exist, and when it could not be opened, which
+  // is recorded.
+  DiskFile *OpenSourceFile(Par2RepairerSourceFile *sourcefile, const std::string &pathname);
+
+  // An open DiskFile fronting a source file's StorageFile
+  DiskFile *StoredDiskFile(Par2RepairerSourceFile *sourcefile, std::unique_ptr<StorageFile> file);
+
   // Forget what a scan of this file found: the blocks it supplied and its
   // place as a target or complete file
   void DiscardScannedFile(DiskFile *diskfile);
@@ -240,8 +255,10 @@ protected:
   // Tell the observer of each file the repair has written in full
   void ReportWritten(void);
 
-  // Open for update the damaged files which can be repaired in place
-  void OpenInPlaceTargetFiles(void);
+  // Open for update the damaged files which can be repaired in place: every
+  // stored file, and disk files when inplacerepair is set. False, which is
+  // recorded, when a stored file cannot be repaired in place.
+  bool OpenInPlaceTargetFiles(const bool inplacerepair);
 
   // Whether a file repaired in place is verified by reading back only the
   // blocks the repair wrote, and verify it that way
@@ -254,6 +271,14 @@ protected:
   // Work out which files are being repaired, create them, and allocate
   // target DataBlocks to them, and remember them for later verification.
   bool CreateTargetFiles(void);
+
+  // Create a missing stored file through the storage. Null, which is
+  // recorded, when it could not be created.
+  DiskFile *CreateStoredFile(Par2RepairerSourceFile *sourcefile);
+
+  // Create a missing file on disk. Null, which is recorded, when it could not
+  // be created.
+  DiskFile *CreateDiskFile(const std::string &filename, const u64 filesize);
 
   // Work out which data blocks are available, which need to be copied
   // directly to the output, and which need to be recreated, and compute
@@ -365,6 +390,7 @@ protected:
   u32                       windowtable[256];        // Table for sliding CRCs
 
   bool                            scanningprepared;        // Whether the tables a scan needs have been built
+  bool                            storageresolved;         // Whether the storage has been asked which files it holds
   bool                            blockverifiable;         // Whether and files can be verified at the block level
   VerificationHashTable           verificationhashtable;   // Hash table for block verification
   std::list<Par2RepairerSourceFile*>   unverifiablesourcefiles; // Files that are not block verifiable

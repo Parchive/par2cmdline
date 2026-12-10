@@ -55,7 +55,16 @@ public:
   // errorlog records what goes wrong for the application to read back. Files
   // whose failures the caller means to tolerate are given none.
   explicit DiskFile(ErrorLog *errorlog = 0);
+
+  // A data file a storage holds, at the path it would have on disk, with the
+  // name the set records for it. Reads and writes go to the storage, Open and
+  // Close do no I/O, and it cannot be renamed or deleted.
+  DiskFile(ErrorLog *errorlog, std::string filename, std::string storedname,
+           std::unique_ptr<StorageFile> storagefile);
   ~DiskFile(void);
+
+  // Whether a storage holds the file
+  bool IsStored(void) const {return storagefile != 0;}
 
   // Ensures the specified path's parent directory exists
   bool CreateParentDirectory(std::string pathname);
@@ -80,9 +89,9 @@ public:
 
   // Check to see if the file is open
 #ifdef _WIN32
-  bool IsOpen(void) const {return hFile != INVALID_HANDLE_VALUE;}
+  bool IsOpen(void) const {return storagefile ? storedopen : hFile != INVALID_HANDLE_VALUE;}
 #else
-  bool IsOpen(void) const {return fd >= 0;}
+  bool IsOpen(void) const {return storagefile ? storedopen : fd >= 0;}
 #endif
 
   // Read some data from the file
@@ -181,6 +190,18 @@ protected:
 
   // Rename the file into a directory which already exists
   bool MoveTo(std::string filename, std::string &reason);
+
+  // The storage holding the file, or null for one on disk
+  std::shared_ptr<StorageFile> storagefile;
+  std::string storedname;  // The name the set records for it
+  bool storedopen = false;
+
+  bool OpenStored(void);
+  bool ReadStored(u64 offset, void *buffer, size_t length);
+  bool WriteStored(u64 offset, const void *buffer, size_t length);
+
+  // Record that something the file cannot do was asked of it
+  bool RefuseStored(const char *what);
 
 protected:
 #ifdef _WIN32
