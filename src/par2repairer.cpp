@@ -64,6 +64,7 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , scanmemorylimit(0)
 , blockpool()
 , activereaders(0)
+, scanreaders(1)
 , setid()
 , totaldatasize(0)
 , recoverypacketmap()
@@ -2853,9 +2854,10 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
 
 bool Par2Repairer::CollectCandidates(DiskFile *diskfile, SearchChunk &chunk, u64 offset, ProgressMeter<u64> &progress)
 {
-  const size_t room = (size_t)std::max<u64>(1024, 2 * (chunk.end - offset) / blocksize);
+  const size_t room = SearchCandidateRoom(chunk.end - offset, blocksize);
 
   chunk.candidates.clear();
+  chunk.candidates.reserve(room);
 
   FileCheckSummer checksummer(diskfile, blocksize, windowtable, backends, false);
   if (!checksummer.Start(offset))
@@ -3080,11 +3082,14 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
   // Distance to skip forward if we don't find a block
   u64 scanskip = skipdata ? blocksize - scandistance : 0;
 
-  // How many chunks the search of a range can be shared out in
+  // How many chunks the search of a range can be shared out in, and the
+  // memory they may use: what the scan buffers leave of the limit, shared
+  // between the files read at once
   const u32 maxchunks = (blockpool && blockpool->ThreadCount() >= 2 && !renameonly
-                         && scanskip == 0 && !computefilehashes)
-                        ? (u32)std::min<u64>(8, scanmemorylimit / std::max(1u, filethreads) / (2 * blocksize))
-                        : 1;
+                         && scanskip == 0 && !computefilehashes) ? 8 : 1;
+  const size_t scanbuffermemory = scanbuffers.Count() * scanbuffers.Size();
+  const u64 searchmemory = scanmemorylimit > scanbuffermemory
+                           ? (scanmemorylimit - scanbuffermemory) / scanreaders : 0;
   bool searchshared = false;
 
   // The block the window holds, chosen again under the claim lock so that two
@@ -3182,7 +3187,7 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
   const u64 rangestart = searchranges[range].first;
   const u64 rangeend = searchranges[range].second;
 
-  const std::vector<u64> bounds = PlanSearchChunks(rangestart, rangeend, blocksize, maxchunks);
+  const std::vector<u64> bounds = PlanSearchChunks(rangestart, rangeend, blocksize, maxchunks, searchmemory);
   if (bounds.size() > 2)
   {
     searchshared = true;
@@ -4113,6 +4118,8 @@ Result Par2Repairer::ComputeRSmatrix(void)
 // through, so the two never hold that memory at the same time.
 void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
 {
+  scanreaders = FileThreads(filecount);
+
   // The blocks of a file are only checked where they are expected to be when
   // there are verification packets to check them against and more than one
   // thread to do it with, so otherwise nothing would ever be read into them
@@ -4122,7 +4129,7 @@ void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
     return;
   }
 
-  const u32 readers = FileThreads(filecount);
+  const u32 readers = scanreaders;
   const u32 workers = std::max(1u, totalthreads / readers);
 
   size_t affordable = std::max<size_t>(1, scanmemorylimit / (2 * readers) / (size_t)blocksize);

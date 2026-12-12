@@ -387,6 +387,7 @@ protected:
   std::unique_ptr<TaskPool> blockpool;
   BufferPool                scanbuffers;
   std::atomic<u32>          activereaders;
+  u32                       scanreaders;             // Files read at once, which share the memory left by scanbuffers
 
   bool                      skipdata;                // Should we skip data whilst scanning
   u64                       skipleaway;              // The leaway +/- we should allow whilst scanning

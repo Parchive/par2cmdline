@@ -23,15 +23,41 @@
 namespace par2
 {
 
+// A window whose crc and hash some block has
+struct SearchCandidate
+{
+  u64     offset;
+  u32     crc;
+  MD5Hash hash;
+};
+
+// How many candidates the search of length bytes collects before the rest is
+// collected again from where they stop
+inline size_t SearchCandidateRoom(u64 length, u64 blocksize)
+{
+  return (size_t)(length / blocksize + 1024);
+}
+
 // Where a search of the window offsets in [start, end) is cut into chunks that
 // threads search on their own: at most maxchunks chunks of equal size, each at
-// least four blocks and 4 MiB long. Returns the first offset of each chunk
-// followed by end.
-inline std::vector<u64> PlanSearchChunks(u64 start, u64 end, u64 blocksize, u32 maxchunks)
+// least four blocks and 4 MiB long, and no more than fit in memory bytes with
+// room for two blocks and the candidates of each. Returns the first offset of
+// each chunk followed by end.
+inline std::vector<u64> PlanSearchChunks(u64 start, u64 end, u64 blocksize, u32 maxchunks, u64 memory)
 {
   const u64 minchunk = std::max<u64>(4 * blocksize, (u64)4 << 20);
   const u64 length = end - start;
-  const u64 count = std::max<u64>(1, std::min<u64>(maxchunks, length / minchunk));
+  u64 count = std::max<u64>(1, std::min<u64>(maxchunks, length / minchunk));
+
+  while (count > 1)
+  {
+    const u64 longest = (length + count - 1) / count;
+    const u64 chunkmemory = 2 * blocksize + SearchCandidateRoom(longest, blocksize) * sizeof(SearchCandidate);
+    if (count * chunkmemory <= memory)
+      break;
+
+    --count;
+  }
 
   std::vector<u64> bounds;
   bounds.reserve((size_t)count + 1);
@@ -41,14 +67,6 @@ inline std::vector<u64> PlanSearchChunks(u64 start, u64 end, u64 blocksize, u32 
 
   return bounds;
 }
-
-// A window whose crc and hash some block has
-struct SearchCandidate
-{
-  u64     offset;
-  u32     crc;
-  MD5Hash hash;
-};
 
 // The window offsets in [start, end) of a search, of which the candidates are
 // every one some block may be at below reached

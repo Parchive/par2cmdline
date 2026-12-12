@@ -2028,9 +2028,10 @@ public:
 // Verifies the set with the extra files, as one thread or as nthreads threads
 // reading one file at a time
 static Result VerifyReporting(const std::string &par2file, const std::vector<std::string> &extrafiles,
-                              u32 nthreads, ScanReport &report) {
+                              u32 nthreads, ScanReport &report, size_t memorylimit = 0) {
   Par2Verifier verifier("");
   verifier.SetThreadCounts(nthreads, 1);
+  verifier.SetMemoryLimit(memorylimit);
   verifier.SetVerbosity(vbDebug);
   verifier.SetObserver(&report);
 
@@ -2236,6 +2237,69 @@ int test25() {
   return failed;
 }
 
+// The search of a file is shared out only in as many chunks as fit in the
+// memory limit
+int test26() {
+  const std::string source = "libpar2_test26.a";
+  const std::string extra = "libpar2_test26.x";
+  const char *const leftovers[] = {"libpar2_test26.a", "libpar2_test26.x", "libpar2_test26.par2",
+                                   "libpar2_test26.vol0+1.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  const size_t MiB = 1024 * 1024;
+  const size_t blocksize = 256 * 1024;
+
+  std::string a = RandomBytes(8 * blocksize, 9);
+  WriteFile(source, a);
+
+  int failed = 0;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, source));
+  creator.SetBlockSize(blocksize);
+  creator.SetRecoveryBlockCount(1);
+
+  Result result = creator.Create("libpar2_test26");
+  if (result != eSuccess) {
+    std::cerr << "creating returned " << result << std::endl;
+    failed = 1;
+  } else {
+    remove(source.c_str());
+
+    std::string x = RandomBytes(16 * MiB, 10);
+    Put(x, 4 * MiB - 1000, a.substr(0, 2 * blocksize));
+    WriteFile(extra, x);
+
+    const std::vector<std::string> extrafiles(1, extra);
+    ScanReport tight;
+    ScanReport roomy;
+    const Result tightresult = VerifyReporting("libpar2_test26.par2", extrafiles, 4, tight, MiB);
+    const Result roomyresult = VerifyReporting("libpar2_test26.par2", extrafiles, 4, roomy, 64 * MiB);
+
+    if (tightresult != eRepairNotPossible || roomyresult != eRepairNotPossible) {
+      std::cerr << "verifying returned " << tightresult << " with 1 MiB and "
+                << roomyresult << " with 64 MiB" << std::endl;
+      failed = 1;
+    } else if (tight.splits != 0) {
+      std::cerr << "the search was shared out with 1 MiB of memory" << std::endl;
+      failed = 1;
+    } else if (roomy.splits == 0) {
+      std::cerr << "the search was not shared out with 64 MiB of memory" << std::endl;
+      failed = 1;
+    } else if (tight.lines != roomy.lines) {
+      std::cerr << "the search found other blocks with 1 MiB of memory" << std::endl;
+      failed = 1;
+    }
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2336,6 +2400,10 @@ int main() {
   }
   if (test25()) {
     std::cerr << "FAILED: test25" << std::endl;
+    return 1;
+  }
+  if (test26()) {
+    std::cerr << "FAILED: test26" << std::endl;
     return 1;
   }
 
