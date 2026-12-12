@@ -1,0 +1,91 @@
+#!/bin/sh
+
+execdir="$PWD"
+
+# valgrind tests memory usage.
+# wine allow for windows testing on linux
+if [ -n "${PARVALGRINDOPTS+set}" ]
+then
+    PARBINARY="valgrind $PARVALGRINDOPTS $execdir/par2"
+elif [ "`which wine`" != "" ] && [ -f "$execdir/par2.exe" ]
+then
+    PARBINARY="wine $execdir/par2.exe"
+else
+    PARBINARY="$execdir/par2"
+fi
+
+if [ -z "$srcdir" ] || [ "." = "$srcdir" ]; then
+  srcdir="$PWD"
+  TESTDATA="$srcdir/tests"
+else
+  srcdir="$PWD/$srcdir"
+  TESTDATA="$srcdir/tests"
+fi
+
+TESTROOT="$PWD"
+
+testname=$(basename $0)
+rm -f "$testname.log"
+rm -rf "run$testname"
+
+mkdir "run$testname" && cd "run$testname" || { echo "ERROR: Could not change to test directory" ; exit 1; } >&2
+
+banner="Find blocks at odd offsets, shared by two targets, in a target and an extra file"
+dashes=`echo "$banner" | sed s/./-/g`
+
+echo $dashes
+echo $banner
+echo $dashes
+
+# Twelve 4 KiB blocks and a short last block, twice over, so that every block
+# belongs to two target files. There are no recovery blocks, so the repair
+# needs every block of both files to be found.
+head -c 50001 /dev/urandom > data.bin.orig
+cp data.bin.orig data.bin
+cp data.bin.orig copy.bin
+
+$PARBINARY c -q -q -s4096 -c0 set.par2 data.bin copy.bin >/dev/null || { echo "ERROR: could not create test recovery set" ; exit 1; } >&2
+
+# data.bin is shifted 1001 bytes in place, and copy.bin 333 bytes into an
+# extra file
+{ head -c 1001 /dev/urandom; cat data.bin.orig; } > data.bin
+{ head -c 333 /dev/urandom; cat data.bin.orig; } > x.dat
+rm copy.bin
+
+$PARBINARY r -q set.par2 x.dat > repair.log 2>&1 || { cat repair.log ; echo "ERROR: repair from shifted blocks failed" ; exit 1; } >&2
+
+cmp -s data.bin data.bin.orig || { echo "ERROR: data.bin does not match the original" ; exit 1; } >&2
+cmp -s copy.bin data.bin.orig || { echo "ERROR: copy.bin does not match the original" ; exit 1; } >&2
+
+rm -f set*.par2 data.bin copy.bin x.dat data.bin.1 repair.log
+
+banner="Skip ahead with -N, just short of and just reaching a block"
+dashes=`echo "$banner" | sed s/./-/g`
+
+echo $dashes
+echo $banner
+echo $dashes
+
+# Ten 4 KiB blocks with the first 3096 bytes trimmed off, so the second block
+# is 1000 bytes in. A leaway of 1000 searches the first 1000 offsets before it
+# skips ahead, and each skip lands one byte short of the next block, while a
+# leaway of 1001 reaches the block at offset 1000.
+head -c 40960 /dev/urandom > data.bin.orig
+cp data.bin.orig data.bin
+
+$PARBINARY c -q -q -s4096 -c1 set.par2 data.bin >/dev/null || { echo "ERROR: could not create test recovery set" ; exit 1; } >&2
+
+tail -c 37864 data.bin.orig > data.bin
+
+$PARBINARY r -q -N -S1000 set.par2 > repair.log 2>&1 && { cat repair.log ; echo "ERROR: repair should not be possible with skip leaway set to 1000" ; exit 1; } >&2
+
+$PARBINARY r -q -N -S1001 set.par2 > repair.log 2>&1 || { cat repair.log ; echo "ERROR: repair should be possible with skip leaway set to 1001" ; exit 1; } >&2
+
+cmp -s data.bin data.bin.orig || { echo "ERROR: data.bin does not match the original" ; exit 1; } >&2
+
+echo "Blocks away from their offset found"
+
+cd "$TESTROOT"
+rm -rf "run$testname"
+
+exit 0

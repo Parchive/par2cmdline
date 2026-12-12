@@ -300,6 +300,9 @@ public:
   const VerificationHashEntry* Lookup(const VerificationHashEntry *entry,
                                       const MD5Hash &hash);
 
+  // The CRCs which some block may have
+  const CrcFilter& Filter(void) const {return crcfilter;}
+
 protected:
   VerificationHashEntry **hashtable;
   unsigned int hashmask;
