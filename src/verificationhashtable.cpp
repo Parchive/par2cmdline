@@ -65,6 +65,8 @@ void VerificationHashTable::SetLimit(u32 limit)
   memset(hashtable, 0, hashmask * sizeof(hashtable[0]));
 
   hashmask--;
+
+  crcfilter.SetSize(limit);
 }
 
 // Load data from a verification packet
@@ -95,6 +97,7 @@ void VerificationHashTable::Load(Par2RepairerSourceFile *sourcefile, u64 blocksi
 
     // Insert the entry in the hash table
     entry->Insert(&hashtable[entry->Checksum() & hashmask]);
+    crcfilter.Insert(entry->Checksum());
 
     // Make the previous entry point forwards to this one
     if (preventry)
