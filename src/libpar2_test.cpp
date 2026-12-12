@@ -2193,6 +2193,49 @@ int test24() {
   return failed;
 }
 
+// A file of the set with 9 MiB zeroed out holds a block moved to straddle the
+// boundary between the two chunks the search of that gap is cut into, and
+// another moved just past the end of the gap
+int test25() {
+  const std::string source = "libpar2_test25.a";
+  const char *const leftovers[] = {"libpar2_test25.a", "libpar2_test25.par2", "libpar2_test25.vol0+1.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  const size_t MiB = 1024 * 1024;
+
+  std::string a = RandomBytes(12 * MiB + 100, 8);
+  WriteFile(source, a);
+
+  int failed = 0;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, source));
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(1);
+
+  Result result = creator.Create("libpar2_test25");
+  if (result != eSuccess) {
+    std::cerr << "creating returned " << result << std::endl;
+    failed = 1;
+  } else {
+    const size_t gap = 256 * 4096;
+    std::string damaged = a;
+    Put(damaged, gap, std::string(9 * MiB, '\0'));
+    Put(damaged, gap + 9 * MiB / 2 - 1000, Blocks(a, 300, 1));
+    Put(damaged, gap + 9 * MiB - 2000, Blocks(a, 301, 1));
+    WriteFile(source, damaged);
+
+    failed = SearchesAlike("libpar2_test25.par2", std::vector<std::string>());
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2289,6 +2332,10 @@ int main() {
   }
   if (test24()) {
     std::cerr << "FAILED: test24" << std::endl;
+    return 1;
+  }
+  if (test25()) {
+    std::cerr << "FAILED: test25" << std::endl;
     return 1;
   }
 
