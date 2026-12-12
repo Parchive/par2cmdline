@@ -78,7 +78,8 @@ public:
   bool Step(void);
 
   // Step forward one byte at a time, stopping at limit or at the first window
-  // whose checksum filter.MayContain lets through
+  // whose checksum filter.MayContain lets through. Defined in
+  // filechecksummer_slide.h.
   template <class Filter>
   bool StepWhileRuledOut(const Filter &filter, u64 limit);
 
@@ -225,49 +226,6 @@ inline bool FileCheckSummer::Step(void)
   tailpointer -= blocksize;
 
   BlankPastEndOfFile();
-
-  return true;
-}
-
-template <class Filter>
-bool FileCheckSummer::StepWhileRuledOut(const Filter &filter, u64 limit)
-{
-  limit = std::min(limit, filesize);
-
-  while (currentoffset < limit && !filter.MayContain(checksum))
-  {
-    // Past the end of the file the buffer holds zeros up to its end
-    const char *end = readoffset >= filesize ? &buffer[2*blocksize] : tailpointer;
-
-    // Steps which need no read, leave the window short of the end of the
-    // buffer's first block, and stop short of the end of the file
-    u64 span = std::min(limit - currentoffset, filesize - 1 - currentoffset);
-    span = std::min(span, (u64)(end - inpointer));
-    span = std::min(span, (u64)(&buffer[blocksize] - outpointer) - 1);
-
-    if (span == 0)
-    {
-      if (!Step())
-        return false;
-
-      continue;
-    }
-
-    u32 crc = checksum;
-    const char *in = inpointer;
-    const char *out = outpointer;
-    const char *const stop = outpointer + span;
-
-    do
-    {
-      crc = CRCSlideChar(crc, *in++, *out++, windowtable);
-    } while (out < stop && !filter.MayContain(crc));
-
-    currentoffset += out - outpointer;
-    inpointer += out - outpointer;
-    outpointer += out - outpointer;
-    checksum = crc;
-  }
 
   return true;
 }

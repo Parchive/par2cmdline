@@ -29,8 +29,10 @@
 
 #include <iostream>
 #include <stdlib.h>
+#include <set>
+#include <vector>
 
-#include "crc.h"
+#include "crc_slide.h"
 
 using namespace par2;
 
@@ -245,6 +247,107 @@ int test7() {
 
 
 
+struct WindowFilter
+{
+  std::set<u32> crcs;
+
+  bool MayContain(u32 crc) const
+  {
+    return crcs.count(crc) != 0;
+  }
+};
+
+// Slide a window along random data with the given span function, stopping at
+// windows whose CRC the filter holds, and check each stop and its CRC against
+// the CRC of that window computed afresh
+template <class SlideWhileRuledOut>
+int SlideAndCheck(const char *name, SlideWhileRuledOut slidewhileruledout) {
+  srand(24681357);
+  std::vector<unsigned char> data(20000);
+  for (size_t i = 0; i < data.size(); i++) {
+    data[i] = (unsigned char) (rand() % 256);
+  }
+  const char *buffer = (const char *) &data[0];
+
+  const size_t windows[] = {1, 7, 64, 1001};
+  for (size_t w = 0; w < sizeof(windows) / sizeof(windows[0]); w++) {
+    const size_t window = windows[w];
+    const size_t last = data.size() - window;
+
+    u32 windowtable[256];
+    GenerateWindowTable(window, windowtable);
+
+    WindowFilter filter;
+    std::vector<size_t> stops;
+    for (size_t offset = 1; offset < last; offset += 1 + rand() % 3000) {
+      filter.crcs.insert(~0 ^ CRCUpdateBlock(~0, window, buffer + offset));
+    }
+    for (size_t offset = 1; offset <= last; offset++) {
+      if (offset == last || filter.MayContain(~0 ^ CRCUpdateBlock(~0, window, buffer + offset)))
+        stops.push_back(offset);
+    }
+
+    u32 crc = ~0 ^ CRCUpdateBlock(~0, window, buffer);
+    const char *out = buffer;
+    for (size_t s = 0; s < stops.size(); s++) {
+      out = slidewhileruledout(crc, out + window, out, buffer + last, windowtable, filter);
+
+      const size_t offset = out - buffer;
+      const u32 expected = ~0 ^ CRCUpdateBlock(~0, window, out);
+      if (offset != stops[s] || crc != expected) {
+        std::cerr << name << ": window " << window
+                  << " stopped at " << offset << ", expected " << stops[s] << std::endl;
+        std::cerr << "  crc = " << crc << ", expected " << expected << std::endl;
+        return 1;
+      }
+
+      if (offset == last)
+        break;
+    }
+  }
+
+  return 0;
+}
+
+struct TableSlide
+{
+  const char *operator()(u32 &crc, const char *in, const char *out, const char *stop,
+                         const u32 (&windowtable)[256], const WindowFilter &filter) const
+  {
+    return CRCSlideWhileRuledOut(crc, in, out, stop, windowtable, filter);
+  }
+};
+
+#ifdef PAR2_CRC_ARM
+struct ArmSlide
+{
+  const char *operator()(u32 &crc, const char *in, const char *out, const char *stop,
+                         const u32 (&windowtable)[256], const WindowFilter &filter) const
+  {
+    return CRCSlideWhileRuledOutArm(crc, in, out, stop, windowtable, filter);
+  }
+};
+#endif
+
+// compare the table slide, and the ARM slide where the CPU has it, against
+// CRCs computed afresh for each window they stop at
+int test8() {
+  if (SlideAndCheck("table slide", TableSlide()))
+    return 1;
+
+#ifdef PAR2_CRC_ARM
+  if (CRCArmAvailable()) {
+    if (SlideAndCheck("ARM slide", ArmSlide()))
+      return 1;
+  } else {
+    std::cout << "ARM slide not tested: the CPU lacks the CRC32 instructions" << std::endl;
+  }
+#endif
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -272,6 +375,10 @@ int main() {
   }
   if (test7()) {
     std::cerr << "FAILED: test7" << std::endl;
+    return 1;
+  }
+  if (test8()) {
+    std::cerr << "FAILED: test8" << std::endl;
     return 1;
   }
 

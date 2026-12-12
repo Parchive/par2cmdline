@@ -21,6 +21,7 @@
 #include "libpar2internal.h"
 
 #include "crc_arm.h"
+#include "crc_slide.h"
 #include "crc_clmul.h"
 
 namespace par2
@@ -44,6 +45,10 @@ crc32table ccitttable(0xEDB88320L);
 
 static u32 (*crcupdateblock)(u32 crc, size_t length, const void *buffer) = &CRCUpdateBlockScalar;
 
+#ifdef PAR2_CRC_ARM
+static bool crcarmavailable = false;
+#endif
+
 namespace
 {
   struct CRCDispatch
@@ -51,7 +56,8 @@ namespace
     CRCDispatch()
     {
 #ifdef PAR2_CRC_ARM
-      if (ArmHasCRC())
+      crcarmavailable = ArmHasCRC();
+      if (crcarmavailable)
         crcupdateblock = &CRCUpdateBlockArm;
 #endif
 #ifdef PAR2_CRC_X86
@@ -74,6 +80,13 @@ u32 CRCUpdateBlock(u32 crc, size_t length, const void *buffer)
 {
   return crcupdateblock(crc, length, buffer);
 }
+
+#ifdef PAR2_CRC_ARM
+bool CRCArmAvailable()
+{
+  return crcarmavailable;
+}
+#endif
 
 
 // GF32 multiplication
