@@ -48,7 +48,8 @@ struct HasherConfig
 };
 
 // The implementations an application supplies. A factory left empty selects the
-// one built into par2cmdline.
+// one built into par2cmdline. The factories may be called from several threads
+// at once.
 struct Backends
 {
   std::function<std::unique_ptr<Processor>(const ProcessorConfig &)> processor;
