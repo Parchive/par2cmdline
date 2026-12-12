@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "libpar2internal.h"
+#include "filechecksummer_slide.h"
 
 using namespace par2;
 
