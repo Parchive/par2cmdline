@@ -151,11 +151,13 @@ public:
 
   // A verify has come to a result: when it went on to the extra files and
   // there were none to scan, say so as it would have with some
-  void Verified(const u32 recoverablefilecount)
+  void Verified(const u32 recoverablefilecount, const bool extrafilesskipped)
   {
     std::lock_guard<std::mutex> lock(mutex);
 
-    if (!extraheader && sourcecomplete < recoverablefilecount)
+    if (extrafilesskipped)
+      Write(sout, nlNormal, "\nExtra files not scanned, the repair does not need them.\n");
+    else if (!extraheader && sourcecomplete < recoverablefilecount)
       Write(sout, nlNormal, "\nScanning extra files:\n\n");
   }
 
@@ -789,7 +791,7 @@ static Result Repair(CommandLine &commandline, const Backends &backends, Printer
   if (!verifier.GetVerifyResult(&verified))
     return result;
 
-  printer.Verified(info.recoverablefilecount);
+  printer.Verified(info.recoverablefilecount, verified.extrafilesskipped);
 
   printer.Out(nlQuiet, "\n");
 

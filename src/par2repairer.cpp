@@ -88,6 +88,7 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , rs()
 {
   fullhash = false;
+  extrafilesskipped = false;
   skipdata = false;
   skipleaway = 0;
   inplacewritten = false;
@@ -329,6 +330,30 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
   return ScanOutcome();
 }
 
+bool Par2Repairer::ExtraFilesNeeded(void) const
+{
+  if (recoverypacketmap.size() < missingblockcount)
+    return true;
+
+  // A file with nothing found may be among the extra files under another name
+  for (u32 filenumber = 0; filenumber < mainpacket->RecoverableFileCount(); ++filenumber)
+  {
+    const Par2RepairerSourceFile *sourcefile = sourcefiles[filenumber];
+    if (0 == sourcefile || 0 != sourcefile->GetCompleteFile())
+      continue;
+
+    std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
+    u32 blocknumber = 0;
+    while (blocknumber < sourcefile->BlockCount() && !sb->IsSet())
+      ++blocknumber, ++sb;
+
+    if (blocknumber == sourcefile->BlockCount())
+      return true;
+  }
+
+  return false;
+}
+
 Result Par2Repairer::ScanOutcome(void)
 {
   UpdateVerificationResults();
@@ -351,6 +376,7 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
 
   renamedlist.clear();
   othernamedfiles.clear();
+  extrafilesskipped = false;
 
   if (!PrepareForScanning())
   {
@@ -370,7 +396,13 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
     return eFileIOError;
   }
 
-  if (completefilecount < mainpacket->RecoverableFileCount())
+  const bool incomplete = completefilecount < mainpacket->RecoverableFileCount();
+
+  // Searching an extra file reads all of it, so it is left out unless needed
+  if (incomplete && !ExtraFilesNeeded())
+    extrafilesskipped = std::any_of(extrafiles.begin(), extrafiles.end(),
+                                    [](const std::string &name) {return !IsPar2Filename(name);});
+  else if (incomplete)
   {
     // Scan any extra files specified on the command line
     if (!VerifyExtraFiles(extrafiles, basepath, renameonly) || IsCancelled())
@@ -718,6 +750,7 @@ bool Par2Repairer::GetVerifyResult(Par2VerifyResult *result) const
   result->availableblockcount = availableblockcount;
   result->missingblockcount = missingblockcount;
   result->recoveryblockcount = (u32)recoverypacketmap.size();
+  result->extrafilesskipped = extrafilesskipped;
 
   return true;
 }

@@ -302,6 +302,8 @@ struct Par2VerifyResult
   u32 availableblockcount{};    // Data blocks found
   u32 missingblockcount{};      // Data blocks that would have to be rebuilt
   u32 recoveryblockcount{};     // Recovery blocks available to rebuild them
+  bool extrafilesskipped{};     // Extra files given were not searched, as the
+                                // repair did not need them
 };
 
 
@@ -399,7 +401,8 @@ public:
   //
   // AddPar2File runs phLoading once for each PAR2 file it reads. A Verify runs
   // phScanning, and a second time for the extra files it was given when the
-  // set's own files leave something missing. A Repair runs phConstructing,
+  // repair needs them: a file of the set has nothing on disk or the recovery
+  // blocks fall short. A Repair runs phConstructing,
   // then phSolving when blocks are missing, then phProcessing, and then
   // phVerifyingRepair unless it was asked not to read back what it wrote. A
   // processor which works out its own coefficients leaves out phConstructing

@@ -1435,6 +1435,79 @@ int test17() {
   return failed;
 }
 
+// Extra files are searched only when the repair needs them or when asked to
+int test18() {
+  const std::string dir = "runlibpar2_test18";
+  const std::string datafile = dir + PATHSEP "file.data";
+  const std::string extra = dir + PATHSEP "other.data";
+  const std::string leftovers[] = {datafile, extra, dir + PATHSEP "file.par2",
+                                   dir + PATHSEP "file.vol0+1.par2", dir + PATHSEP "file.vol1+1.par2"};
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  std::string content;
+  for (int i = 0; i < 20000; ++i)
+    content.push_back((char)(i * 13 + i / 256));
+
+  DiskFile directories(0);
+  directories.CreateParentDirectory(datafile);
+  {
+    std::ofstream data(datafile.c_str(), std::ofstream::out | std::ofstream::binary);
+    data << content;
+  }
+
+  // The extra file holds every block, so whether it was searched shows in the count
+  auto damage = [&](int blocks) {
+    std::string damaged = content;
+    for (int b = 0; b < blocks; ++b)
+      damaged[b * 4096] ^= 1;
+    std::ofstream data(datafile.c_str(), std::ofstream::out | std::ofstream::binary);
+    data << damaged;
+    std::ofstream copy(extra.c_str(), std::ofstream::out | std::ofstream::binary);
+    copy << "x" << content;
+  };
+
+  // Returns the blocks found, or -1 when the verify did not match the expectation
+  auto check = [&](int damaged, Result expected, bool skipped) {
+    damage(damaged);
+    Par2Verifier verifier("");
+    Par2VerifyResult verified;
+    Result result;
+    if (eSuccess != (result = verifier.AddPar2File(dir + PATHSEP "file.par2"))
+        || expected != (result = verifier.Verify(std::vector<std::string>(1, extra)))
+        || !verifier.GetVerifyResult(&verified) || verified.extrafilesskipped != skipped) {
+      std::cerr << "damaged " << damaged << ": verify returned " << result << std::endl;
+      return -1;
+    }
+    return (int)verified.availableblockcount;
+  };
+
+  int failed = 1;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(2);
+
+  Result result = creator.Create(dir + PATHSEP "file");
+  if (result != eSuccess) {
+    std::cerr << "creating the set returned " << result << std::endl;
+  } else if (check(1, eRepairPossible, true) != 4) {
+    std::cerr << "the extra file was searched for one bad block" << std::endl;
+  } else if (check(3, eRepairPossible, false) != 5) {
+    std::cerr << "the extra file was not searched with too few recovery blocks" << std::endl;
+  } else {
+    failed = 0;
+  }
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+  RemoveTestDirectory(dir);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -1502,6 +1575,10 @@ int main() {
   }
   if (test17()) {
     std::cerr << "FAILED: test17" << std::endl;
+    return 1;
+  }
+  if (test18()) {
+    std::cerr << "FAILED: test18" << std::endl;
     return 1;
   }
 

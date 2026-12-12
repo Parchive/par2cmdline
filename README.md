@@ -291,6 +291,8 @@ If one of the extra files specified in this way is an exact match for a data fil
 
 Because par2cmdline is designed to be able to find good data within a damaged file, it can do the same with incomplete files downloaded from UseNet. If some of the articles for a file are missing, you should still download the file and save it to disk for par2cmdline to scan. If you do this then you may find that you can carry out a repair in a situation where you would not otherwise have sufficient recovery data.
 
+Extra files are only scanned when the repair needs them: when a data file has nothing usable on disk, such as one that was renamed, or when more blocks are missing than there are recovery blocks.
+
 You can have par2cmdline scan all files that are in the current directory using a command such as:
 
     par2 r test.mpg.par2 *
