@@ -2144,6 +2144,55 @@ int test23() {
   return failed;
 }
 
+// A file with a zero block is found in an extra file holding a long run of
+// zeros, where every window is one the block may be at, around the boundary
+// between two chunks of its search
+int test24() {
+  const std::string source = "libpar2_test24.a";
+  const std::string extra = "libpar2_test24.x";
+  const char *const leftovers[] = {"libpar2_test24.a", "libpar2_test24.x", "libpar2_test24.par2",
+                                   "libpar2_test24.vol0+1.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  const size_t MiB = 1024 * 1024;
+
+  std::string a = RandomBytes(20 * 4096 - 700, 6);
+  Put(a, 3 * 4096, std::string(4096, '\0'));
+  WriteFile(source, a);
+
+  int failed = 0;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, source));
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(1);
+
+  Result result = creator.Create("libpar2_test24");
+  if (result != eSuccess) {
+    std::cerr << "creating returned " << result << std::endl;
+    failed = 1;
+  } else {
+    remove(source.c_str());
+
+    const size_t zeros = 4 * MiB - 30000;
+    std::string x = RandomBytes(16 * MiB, 7);
+    Put(x, zeros - 3 * 4096 - 5, Blocks(a, 0, 3));
+    Put(x, zeros, std::string(64 * 1024, '\0'));
+    Put(x, zeros + 64 * 1024, Blocks(a, 4, 3));
+    Put(x, 9 * MiB + 1, a.substr(7 * 4096));
+    WriteFile(extra, x);
+
+    failed = SearchesAlike("libpar2_test24.par2", std::vector<std::string>(1, extra));
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2236,6 +2285,10 @@ int main() {
   }
   if (test23()) {
     std::cerr << "FAILED: test23" << std::endl;
+    return 1;
+  }
+  if (test24()) {
+    std::cerr << "FAILED: test24" << std::endl;
     return 1;
   }
 
