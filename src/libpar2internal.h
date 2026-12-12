@@ -317,6 +317,7 @@ typedef enum
 
 #include "filechecksummer.h"
 #include "reference_hasher.h"
+#include "reference_streamhasher.h"
 #include "verificationhashtable.h"
 
 #include "par2creator.h"

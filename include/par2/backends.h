@@ -26,6 +26,7 @@
 
 #include <par2/processor.h>
 #include <par2/hasher.h>
+#include <par2/streamhasher.h>
 #include <par2/types.h>
 
 namespace par2
@@ -49,10 +50,14 @@ struct HasherConfig
 
 // The implementations an application supplies. A factory left empty selects the
 // one built into par2cmdline.
+//
+// streamhasher hashes the packets of the PAR2 files a verifier loads. It may be
+// called from several threads at once.
 struct Backends
 {
   std::function<std::unique_ptr<Processor>(const ProcessorConfig &)> processor;
   std::function<std::unique_ptr<Hasher>(const HasherConfig &)>       hasher;
+  std::function<std::unique_ptr<StreamHasher>(const HasherConfig &)> streamhasher;
 };
 
 } // namespace par2

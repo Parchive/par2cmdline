@@ -30,6 +30,7 @@
 #include <par2/types.h>
 #include <par2/processor.h>
 #include <par2/hasher.h>
+#include <par2/streamhasher.h>
 #include <par2/backends.h>
 
 namespace par2
@@ -186,7 +187,7 @@ typedef enum WarningCode
 // do is not reported at all.
 typedef enum Phase
 {
-  phLoading = 0,         // Reading the packets of one PAR2 file, once for each file
+  phLoading = 0,         // Reading the packets of PAR2 files
   phHashing = 1,         // Reading the source files a create was given
   phScanning = 2,        // Checking what is on disk against what the set records
   phConstructing = 3,    // Building the Reed Solomon matrix
@@ -397,7 +398,9 @@ public:
   // application can name what it is waiting for and can tell a fresh run from
   // a count going backwards.
   //
-  // AddPar2File runs phLoading once for each PAR2 file it reads. A Verify runs
+  // AddPar2File runs phLoading for the PAR2 file it was given, then once for
+  // the volumes beside it, which are read together, so their OnFile and
+  // OnFileDone arrive in pairs once all are read. A Verify runs
   // phScanning, and a second time for the extra files it was given when the
   // set's own files leave something missing. A Repair runs phConstructing,
   // then phSolving when blocks are missing, then phProcessing, and then
@@ -607,7 +610,8 @@ public:
 
   // Threads for the main processing and for hashing files in parallel, the -t
   // and -T options. Either left zero stays at the default. They are read by
-  // the next Verify, VerifyFile or Repair.
+  // the next AddPar2File, Verify, VerifyFile or Repair. AddPar2File reads that
+  // many of the volumes at once.
   void SetThreadCounts(const u32 nthreads, const u32 filethreads);
 
   // Check the files described by the set against the data on disk. Returns
