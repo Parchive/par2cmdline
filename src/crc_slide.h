@@ -50,9 +50,9 @@ struct CRCSlideLanes
 
   // The most steps taken between checks that each lane has room for a
   // candidate at every step
-  static const size_t run = 64;
+  static const size_t maxrun = 64;
 
-  // Whether a span is long enough to be worth the fresh CRCs
+  // Whether to slide side by side over span positions with a window this long
   static bool Worthwhile(size_t window, size_t span)
   {
     return span >= 1024 && span >= window / 2 && span < ((size_t)1 << 31);
@@ -61,7 +61,8 @@ struct CRCSlideLanes
   // Steps each lane takes
   size_t length;
 
-  // The candidates each lane's share can hold
+  // The candidates each lane's share can hold: one for every 8 steps, and a
+  // run more
   size_t room;
 
   u32 crc[count];
@@ -70,7 +71,7 @@ struct CRCSlideLanes
   // The CRCs of the lanes after the first are left for the caller to set
   CRCSlideLanes(u32 crcatout, size_t span, std::vector<CRCSlideCandidate> &candidates)
   : length(span / count)
-  , room(length / 8 + run)
+  , room(length / 8 + maxrun)
   {
     if (candidates.size() < count * room)
       candidates.resize(count * room);
@@ -85,7 +86,7 @@ struct CRCSlideLanes
   size_t Run(size_t steps, CRCSlideCandidate *const (&next)[count]) const
   {
     const size_t left = length - steps;
-    const size_t n = left < run ? left : run;
+    const size_t n = left < maxrun ? left : maxrun;
     for (size_t j = 0; j < count; j++)
       if ((size_t)(next[j] - first[j]) + n > room)
         return 0;
