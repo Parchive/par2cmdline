@@ -32,6 +32,32 @@ bool FileCheckSummer::StepWhileRuledOut(const Filter &filter, u64 limit)
 
   while (currentoffset < limit && !filter.MayContain(checksum))
   {
+    if (outpointer < coveredend && candidatefilter == &filter)
+    {
+      const size_t here = outpointer - candidatebase;
+      while (nextcandidate < candidatecount && candidates[nextcandidate].position <= here)
+        nextcandidate++;
+
+      size_t to = coveredend - candidatebase;
+      u32 crc = coveredcrc;
+      if (nextcandidate < candidatecount)
+      {
+        to = candidates[nextcandidate].position;
+        crc = candidates[nextcandidate].crc;
+      }
+
+      if (to - here <= limit - currentoffset)
+      {
+        currentoffset += to - here;
+        inpointer += to - here;
+        outpointer += to - here;
+        checksum = crc;
+        continue;
+      }
+
+      coveredend = 0;
+    }
+
     // Past the end of the file the buffer holds zeros up to its end
     const char *end = readoffset >= filesize ? &buffer[2*blocksize] : tailpointer;
 
@@ -46,6 +72,29 @@ bool FileCheckSummer::StepWhileRuledOut(const Filter &filter, u64 limit)
       if (!Step())
         return false;
 
+      continue;
+    }
+
+    if (!candidatesfull && CRCUpdateBlockAccelerated()
+        && CRCSlideLanes::Worthwhile((size_t)blocksize, (size_t)span))
+    {
+      u32 crc = checksum;
+      size_t covered;
+#ifdef PAR2_CRC_ARM
+      if (CRCArmAvailable())
+        covered = CRCSlideCollectArm(crc, outpointer, (size_t)blocksize, (size_t)span,
+                                     windowtable, filter, candidates, candidatecount);
+      else
+#endif
+        covered = CRCSlideCollect(crc, outpointer, (size_t)blocksize, (size_t)span,
+                                  windowtable, filter, candidates, candidatecount);
+
+      candidatesfull = covered + CRCSlideLanes::count <= span;
+      candidatefilter = &filter;
+      candidatebase = outpointer;
+      coveredend = outpointer + covered;
+      coveredcrc = crc;
+      nextcandidate = 0;
       continue;
     }
 

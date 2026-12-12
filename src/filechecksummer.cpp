@@ -51,6 +51,13 @@ FileCheckSummer::FileCheckSummer(DiskFile   *_diskfile,
 , readoffset(0)
 , checksum(0)
 , filehasher(_computefilehashes)
+, candidatecount(0)
+, nextcandidate(0)
+, candidatefilter(0)
+, candidatebase(0)
+, coveredend(0)
+, coveredcrc(0)
+, candidatesfull(false)
 , hashcached(false)
 , hashoffset(0)
 , hashlength(0)
@@ -71,6 +78,7 @@ bool FileCheckSummer::Start(u64 startoffset)
 
   currentoffset = readoffset = startoffset;
   hashcached = false;
+  DropCandidates();
 
   tailpointer = outpointer = buffer;
   inpointer = &buffer[blocksize];
@@ -103,6 +111,8 @@ bool FileCheckSummer::Jump(u64 distance)
   // Not allowed to jump more than one block
   if (distance > blocksize)
     distance = blocksize;
+
+  DropCandidates();
 
   // Advance the current offset and check if we have reached the end of the file
   currentoffset += distance;

@@ -71,6 +71,9 @@ inline u32 CRCUpdateBlockScalar(u32 crc, size_t length, const void *buffer)
 // Update the CRC using a block of characters in a buffer
 u32 CRCUpdateBlock(u32 crc, size_t length, const void *buffer);
 
+// Whether CRCUpdateBlock uses CPU instructions made for it
+bool CRCUpdateBlockAccelerated();
+
 // Update the CRC using a block of 0s.
 u32 CRCUpdateBlock(u32 crc, u64 length);
 
@@ -85,6 +88,14 @@ inline u32 CRCSlideChar(u32 crc, u8 chNew, u8 chOld, const u32 (&windowtable)[25
   crc ^= ~0;
   return ((crc >> 8) & 0x00ffffffL) ^ ccitttable.table[(u8)crc ^ chNew] ^ windowtable[chOld];
 }
+
+// A window a slide found its filter lets through: how far it is from where
+// the slide started, and its CRC
+struct CRCSlideCandidate
+{
+  u32 position;
+  u32 crc;
+};
 
 /*
 

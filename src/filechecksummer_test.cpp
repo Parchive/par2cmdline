@@ -180,8 +180,10 @@ static void ChooseOffsets(OffsetFilter &filter,
 }
 
 // Slide to the end of the file from startoffset, at most distance bytes at a
-// time, stepping once past each window the filter lets through, and check
-// each stop against where single steps stop
+// time, stepping once past each window the filter lets through, or jumping
+// jumpdistance past every jumpevery'th, and check each stop against where
+// single steps stop, and, with checkwindows, against the file data. A
+// jumpevery of 0 never jumps.
 static bool Slide(DiskFile &diskfile,
                   const std::vector<char> &data,
                   const u32 (&windowtable)[256],
@@ -189,8 +191,13 @@ static bool Slide(DiskFile &diskfile,
                   u64 startoffset,
                   const OffsetFilter &filter,
                   u64 distance,
-                  std::vector<char> &window)
+                  std::vector<char> &window,
+                  bool checkwindows = true,
+                  u64 jumpevery = 0,
+                  u64 jumpdistance = 0)
 {
+  u64 stops = 0;
+
   FileCheckSummer sliding(&diskfile, blocksize, windowtable);
   FileCheckSummer stepping(&diskfile, blocksize, windowtable);
   if (!sliding.Start(startoffset) || !stepping.Start(startoffset))
@@ -221,7 +228,7 @@ static bool Slide(DiskFile &diskfile,
 
     if (sliding.Offset() != stepping.Offset()
         || sliding.Checksum() != stepping.Checksum()
-        || (sliding.Offset() < data.size()
+        || (checkwindows && sliding.Offset() < data.size()
             && !CheckWindow(sliding, data, blocksize, window)))
     {
       std::cerr << "slide stopped at offset " << sliding.Offset()
@@ -235,7 +242,15 @@ static bool Slide(DiskFile &diskfile,
 
     if (sliding.Offset() < data.size() && filter.MayContain(sliding.Checksum()))
     {
-      if (!sliding.Step() || !stepping.Step())
+      if (jumpevery > 0 && ++stops % jumpevery == 0)
+      {
+        if (!sliding.Jump(jumpdistance) || !stepping.Jump(jumpdistance))
+        {
+          std::cerr << "could not jump at offset " << sliding.Offset() << std::endl;
+          return false;
+        }
+      }
+      else if (!sliding.Step() || !stepping.Step())
       {
         std::cerr << "could not step at offset " << sliding.Offset() << std::endl;
         return false;
@@ -329,8 +344,98 @@ static bool TestFileSize(u64 blocksize, u64 filesize)
   return ok;
 }
 
+// Blocks large enough for the slide to run several windows side by side.
+// The windows let through land at the boundaries between the side by side
+// windows, early in a later one and late in an earlier one, at every offset,
+// at every other offset, and at offsets chosen at random.
+static bool TestSideBySide()
+{
+  const u64 blocksize = 4096;
+  const u64 filesize = 3*blocksize + 1000;
+
+  std::vector<char> data;
+  if (!WriteTestFile(data, filesize))
+    return false;
+
+  u32 windowtable[256];
+  GenerateWindowTable(blocksize, windowtable);
+
+  DiskFile diskfile(0);
+  if (!diskfile.Open(testfile, filesize))
+  {
+    std::cerr << "could not open " << testfile << std::endl;
+    return false;
+  }
+
+  std::vector<std::vector<u64>> offsetsets;
+  offsetsets.push_back({});
+  offsetsets.push_back({1000, 1030, 2050, 3070, 5100, 6150, 7170, 9000});
+
+  std::vector<u64> all, alternate, boundaries, random;
+  for (u64 offset = 0; offset < filesize; offset++)
+  {
+    all.push_back(offset);
+    if (offset & 1)
+      alternate.push_back(offset);
+  }
+  for (u64 offset = 0; offset < filesize; offset += 1023)
+  {
+    boundaries.push_back(offset);
+    boundaries.push_back(offset + 1);
+  }
+  u64 seed = 12345;
+  for (u64 offset = 0; offset < filesize; offset += 1 + seed % 200)
+  {
+    random.push_back(offset);
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    seed ^= seed >> 29;
+  }
+  offsetsets.push_back(all);
+  offsetsets.push_back(alternate);
+  offsetsets.push_back(boundaries);
+  offsetsets.push_back(random);
+
+  const u64 startoffsets[] = {0, 1, 2, 3, 4, 1022, 1023, 1024, 2047,
+                              blocksize-1, blocksize, blocksize+1,
+                              2*blocksize+5, filesize-blocksize, filesize-2};
+  const u64 distances[] = {1, 1000, blocksize-1, blocksize, 3*blocksize+5};
+  const u64 jumps[][2] = {{0, 0}, {1, blocksize}, {3, 1}, {5, 777}};
+
+  std::vector<char> window;
+  bool ok = true;
+
+  OffsetFilter filter;
+  for (size_t o = 0; ok && o < offsetsets.size(); o++)
+  {
+    filter.crcs.clear();
+    for (const u64 offset : offsetsets[o])
+    {
+      Window(window, data, offset, blocksize);
+      filter.crcs.insert(~0 ^ CRCUpdateBlock(~0, (size_t)blocksize, &window[0]));
+    }
+
+    for (const u64 startoffset : startoffsets)
+      for (const u64 distance : distances)
+        for (const auto &jump : jumps)
+          if (ok)
+            ok = Slide(diskfile, data, windowtable, blocksize, startoffset,
+                       filter, distance, window, false, jump[0], jump[1]);
+  }
+
+  diskfile.Close();
+  remove(testfile);
+
+  return ok;
+}
+
 int main()
 {
+  if (!TestSideBySide())
+  {
+    std::cerr << "FAILED: side by side windows" << std::endl;
+    return 1;
+  }
+
   static constexpr u64 blocksizes[] = {4, 8, 12, 20};
 
   for (const auto blocksize : blocksizes)
