@@ -922,70 +922,132 @@ Result Par2Repairer::PreparePackets(void)
 // already been processed to be read again.
 bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread, bool *opened)
 {
-  DiskFile *known = diskFileMap.Find(filename);
-
-  // Skip the file if it has already been processed, unless a cancel cut the
-  // reading of it short
-  std::map<const DiskFile*, bool>::const_iterator pf = packetfiles.find(known);
-  const bool readtoend = (pf == packetfiles.end() || pf->second);
-
-  if (known != 0 && !reread && readtoend)
-  {
+  if (PacketFileDone(filename, reread))
     return true;
-  }
 
-  // Nor one which was read to its end and held nothing new
-  if (0 == known && !reread && emptypar2files.count(filename) != 0)
+  PacketFile file;
+  file.filename = filename;
+
+  // If we could not open the file, ignore the error and proceed to the next file
+  if (!OpenPacketFile(file))
   {
+    if (opened)
+      *opened = false;
     return true;
-  }
-
-  // Reuse the DiskFile of a known file: packets already loaded from it hold
-  // that pointer. Reopening it refreshes the recorded size. The map owns it.
-  const bool owned = (0 == known);
-  DiskFile *diskfile = known;
-
-  if (0 != known)
-  {
-    known->Close();
-
-    if (!known->Open(filename))
-    {
-      if (opened)
-        *opened = false;
-      return true;
-    }
-  }
-  else
-  {
-    diskfile = new DiskFile(&errorlog);
-
-    // Open the file
-    if (!diskfile->Open(filename))
-    {
-      // If we could not open the file, ignore the error and
-      // proceed to the next file
-      delete diskfile;
-      if (opened)
-        *opened = false;
-      return true;
-    }
   }
 
   if (observer)
     observer->OnFile(phLoading, filename);
 
-  // How many useable packets have we found
-  u32 packets = 0;
+  ProgressMeter<u64> progress(file.filesize, phLoading, observer);
+  ReadPacketFile(file, progress);
 
-  // How many recovery packets were there
-  u32 recoverypackets = 0;
+  AddPacketFile(file);
 
-  // Whether a cancel stopped the reading before the end of the file
-  bool cutshort = false;
+  return true;
+}
 
-  // How big is the file
-  u64 filesize = diskfile->FileSize();
+// Load packets from several files at once. They are added to the set in the
+// order listed, so the first of them still decides the set.
+void Par2Repairer::LoadPacketsFromFiles(const std::vector<std::string> &filenames)
+{
+  std::vector<std::unique_ptr<PacketFile> > files;
+  std::set<std::string> listed;
+
+  u64 totalsize = 0;
+
+  for (const std::string &filename : filenames)
+  {
+    // A name can be listed twice where *.par2 and *.PAR2 find the same files
+    if (!listed.insert(filename).second || PacketFileDone(filename, false))
+      continue;
+
+    std::unique_ptr<PacketFile> file(new PacketFile);
+    file->filename = filename;
+    totalsize += DiskFile::GetFileSize(filename);
+
+    files.push_back(std::move(file));
+  }
+
+  if (files.empty())
+    return;
+
+  ProgressMeter<u64> progress(totalsize, phLoading, observer);
+
+  foreach_parallel(files, FileThreads(files.size()), [&](const std::unique_ptr<PacketFile> &file)
+  {
+    if (!IsCancelled() && OpenPacketFile(*file))
+    {
+      ReadPacketFile(*file, progress);
+      file->read = true;
+    }
+  });
+
+  for (std::unique_ptr<PacketFile> &file : files)
+  {
+    if (!file->read)
+      continue;
+
+    if (observer)
+      observer->OnFile(phLoading, file->filename);
+
+    AddPacketFile(*file);
+  }
+}
+
+// Whether a PAR2 file has already been read, unless reread asks for it again
+// or a cancel cut the reading of it short
+bool Par2Repairer::PacketFileDone(const std::string &filename, bool reread)
+{
+  if (reread)
+    return false;
+
+  DiskFile *known = diskFileMap.Find(filename);
+
+  if (0 == known)
+  {
+    // Nor one which was read to its end and held nothing new
+    return emptypar2files.count(filename) != 0;
+  }
+
+  std::map<const DiskFile*, bool>::const_iterator pf = packetfiles.find(known);
+  return pf == packetfiles.end() || pf->second;
+}
+
+// Open a PAR2 file to be read
+bool Par2Repairer::OpenPacketFile(PacketFile &file)
+{
+  // Reuse the DiskFile of a known file: packets already loaded from it hold
+  // that pointer. Reopening it refreshes the recorded size. The map owns it.
+  file.diskfile = diskFileMap.Find(file.filename);
+
+  if (0 != file.diskfile)
+  {
+    file.diskfile->Close();
+  }
+  else
+  {
+    file.created.reset(new DiskFile(&errorlog));
+    file.diskfile = file.created.get();
+  }
+
+  if (!file.diskfile->Open(file.filename))
+    return false;
+
+  file.filesize = file.diskfile->FileSize();
+  return true;
+}
+
+// Read the packets with a correct hash from an opened PAR2 file. AddPacketFile
+// decides which set they belong to.
+void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress)
+{
+  DiskFile *diskfile = file.diskfile;
+  const u64 filesize = file.filesize;
+
+  // Bytes counted towards progress
+  u64 counted = 0;
+
   if (filesize > 0)
   {
     // Allocate a buffer to read data into
@@ -993,10 +1055,7 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
     // critical packet (i.e. file verification, file description, main,
     // and creator), but not necessarily a whole recovery packet.
     size_t buffersize = (size_t)std::min((u64)1048576, filesize);
-    u8 *buffer = new u8[buffersize];
-
-    // Progress indicator
-    ProgressMeter<u64> progress(filesize, phLoading, observer);
+    std::unique_ptr<u8[]> buffer(new u8[buffersize]);
 
     // Start at the beginning of the file
     u64 offset = 0;
@@ -1006,11 +1065,15 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
     {
       if (IsCancelled())
       {
-        cutshort = true;
+        file.cutshort = true;
         break;
       }
 
-      progress.Update(offset);
+      if (offset > counted)
+      {
+        progress.Add(offset - counted);
+        counted = offset;
+      }
 
       // Attempt to read the next packet header
       PACKET_HEADER header;
@@ -1029,14 +1092,14 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
           size_t want = (size_t)std::min((u64)buffersize, filesize-offset);
 
           // Fill the buffer
-          if (!diskfile->Read(offset, buffer, want))
+          if (!diskfile->Read(offset, buffer.get(), want))
           {
             offset = filesize;
             break;
           }
 
           // Scan the buffer for the magic value
-          u8 *current = buffer;
+          u8 *current = buffer.get();
           u8 *limit = &buffer[want-sizeof(PACKET_HEADER)];
           while (current <= limit && packet_magic != ((PACKET_HEADER*)current)->magic)
           {
@@ -1044,7 +1107,7 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
           }
 
           // What file offset did we reach
-          offset += current-buffer;
+          offset += current-buffer.get();
 
           // Did we find the magic
           if (current <= limit)
@@ -1083,10 +1146,10 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
       {
         size_t want = (size_t)std::min((u64)buffersize, limit-current);
 
-        if (!diskfile->Read(current, buffer, want))
+        if (!diskfile->Read(current, buffer.get(), want))
           break;
 
-        context.Update(buffer, want);
+        context.Update(buffer.get(), want);
 
         current += want;
       }
@@ -1107,72 +1170,115 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
         continue;
       }
 
-      // If this is the first packet that we have found then record the setid
-      if (firstpacket)
+      // Load the packet if it is a type that we are interested in
+      ReadPacket packet;
+      packet.setid = header.setid;
+
+      bool loaded = false;
+      if (recoveryblockpacket_type == header.type)
       {
-        setid = header.setid;
-        firstpacket = false;
+        packet.recovery.reset(new RecoveryPacket);
+        loaded = packet.recovery->Load(diskfile, offset, header);
+      }
+      else if (fileverificationpacket_type == header.type)
+      {
+        packet.verification.reset(new VerificationPacket);
+        loaded = packet.verification->Load(diskfile, offset, header);
+      }
+      else if (filedescriptionpacket_type == header.type)
+      {
+        packet.description.reset(new DescriptionPacket);
+        loaded = packet.description->Load(diskfile, offset, header);
+      }
+      else if (mainpacket_type == header.type)
+      {
+        packet.main.reset(new MainPacket);
+        loaded = packet.main->Load(diskfile, offset, header);
+      }
+      else if (creatorpacket_type == header.type)
+      {
+        packet.creator.reset(new CreatorPacket);
+        loaded = packet.creator->Load(diskfile, offset, header);
+      }
+      else if (unicodefilenamepacket_type == header.type)
+      {
+        packet.unicodename.reset(new UnicodeFilenamePacket);
+        loaded = packet.unicodename->Load(diskfile, offset, header);
       }
 
-      // Is the packet from the correct set
-      if (setid == header.setid)
-      {
-        // Is it a packet type that we are interested in
-        if (recoveryblockpacket_type == header.type)
-        {
-          if (LoadRecoveryPacket(diskfile, offset, header))
-          {
-            recoverypackets++;
-            packets++;
-          }
-        }
-        else if (fileverificationpacket_type == header.type)
-        {
-          if (LoadVerificationPacket(diskfile, offset, header))
-          {
-            packets++;
-          }
-        }
-        else if (filedescriptionpacket_type == header.type)
-        {
-          if (LoadDescriptionPacket(diskfile, offset, header))
-          {
-            packets++;
-          }
-        }
-        else if (mainpacket_type == header.type)
-        {
-          if (LoadMainPacket(diskfile, offset, header))
-          {
-            packets++;
-          }
-        }
-        else if (creatorpacket_type == header.type)
-        {
-          if (LoadCreatorPacket(diskfile, offset, header))
-          {
-            packets++;
-          }
-        }
-        else if (unicodefilenamepacket_type == header.type)
-        {
-          if (LoadUnicodeFilenamePacket(diskfile, offset, header))
-          {
-            packets++;
-          }
-        }
-      }
+      if (loaded)
+        file.packets.push_back(std::move(packet));
 
       // Advance to the next packet
       offset += header.length;
     }
-    progress.Update(offset);
 
-    delete [] buffer;
+    if (!file.cutshort)
+      progress.Add(filesize - counted);
   }
 
   // We have finished with the file for now
   diskfile->Close();
+}
+
+// Add the packets read from a PAR2 file to the set, and remember the file
+void Par2Repairer::AddPacketFile(PacketFile &file)
+{
+  // How many useable packets have we found
+  u32 packets = 0;
+
+  // How many recovery packets were there
+  u32 recoverypackets = 0;
+
+  for (ReadPacket &packet : file.packets)
+  {
+    // If this is the first packet that we have found then record the setid
+    if (firstpacket)
+    {
+      setid = packet.setid;
+      firstpacket = false;
+    }
+
+    // Is the packet from the correct set
+    if (setid != packet.setid)
+      continue;
+
+    if (packet.recovery)
+    {
+      if (AddRecoveryPacket(packet.recovery.release()))
+      {
+        recoverypackets++;
+        packets++;
+      }
+    }
+    else if (packet.verification)
+    {
+      if (AddVerificationPacket(packet.verification.release()))
+        packets++;
+    }
+    else if (packet.description)
+    {
+      if (AddDescriptionPacket(packet.description.release()))
+        packets++;
+    }
+    else if (packet.main)
+    {
+      if (AddMainPacket(packet.main.release()))
+        packets++;
+    }
+    else if (packet.creator)
+    {
+      if (AddCreatorPacket(packet.creator.release()))
+        packets++;
+    }
+    else if (packet.unicodename)
+    {
+      if (AddUnicodeFilenamePacket(packet.unicodename.release(), file.filename))
+        packets++;
+    }
+  }
+
+  file.packets.clear();
 
   // Did we actually find any interesting packets
   packetsloaded += packets;
@@ -1180,59 +1286,43 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
   if (packets > 0)
   {
     // Remember that the file was processed
-    if (owned)
+    if (file.created)
     {
-      bool success = diskFileMap.Insert(diskfile);
+      bool success = diskFileMap.Insert(file.created.release());
       assert(success);
       (void)success;
     }
 
-    packetfiles[diskfile] = !cutshort;
+    packetfiles[file.diskfile] = !file.cutshort;
+  }
+  else if (file.created)
+  {
+    // Remembered by name only
+    if (!file.cutshort)
+      emptypar2files.insert(file.filename);
   }
   else
   {
-    if (owned)
-    {
-      // Remembered by name only
-      if (!cutshort)
-        emptypar2files.insert(filename);
-
-      delete diskfile;
-    }
-    else
-    {
-      packetfiles[diskfile] = !cutshort;
-    }
+    packetfiles[file.diskfile] = !file.cutshort;
   }
 
   if (observer)
   {
     Par2FileResult result;
-    result.filename = filename;
-    result.localfilename = filename;
+    result.filename = file.filename;
+    result.localfilename = file.filename;
     result.exists = true;
-    result.filesize = filesize;
+    result.filesize = file.filesize;
     result.blocksfound = recoverypackets;
     result.packetsfound = packets;
 
     observer->OnFileDone(phLoading, result);
   }
-
-  return true;
 }
 
-// Finish loading a recovery packet
-bool Par2Repairer::LoadRecoveryPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header)
+// Add a recovery packet
+bool Par2Repairer::AddRecoveryPacket(RecoveryPacket *packet)
 {
-  RecoveryPacket *packet = new RecoveryPacket;
-
-  // Load the packet from disk
-  if (!packet->Load(diskfile, offset, header))
-  {
-    delete packet;
-    return false;
-  }
-
   // What is the exponent value of this recovery packet
   u32 exponent = packet->Exponent();
 
@@ -1250,18 +1340,9 @@ bool Par2Repairer::LoadRecoveryPacket(DiskFile *diskfile, u64 offset, PACKET_HEA
   return true;
 }
 
-// Finish loading a file description packet
-bool Par2Repairer::LoadDescriptionPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header)
+// Add a file description packet
+bool Par2Repairer::AddDescriptionPacket(DescriptionPacket *packet)
 {
-  DescriptionPacket *packet = new DescriptionPacket;
-
-  // Load the packet from disk
-  if (!packet->Load(diskfile, offset, header))
-  {
-    delete packet;
-    return false;
-  }
-
   // What is the fileid
   const MD5Hash &fileid = packet->FileId();
 
@@ -1298,18 +1379,9 @@ bool Par2Repairer::LoadDescriptionPacket(DiskFile *diskfile, u64 offset, PACKET_
   }
 }
 
-// Finish loading a file verification packet
-bool Par2Repairer::LoadVerificationPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header)
+// Add a file verification packet
+bool Par2Repairer::AddVerificationPacket(VerificationPacket *packet)
 {
-  VerificationPacket *packet = new VerificationPacket;
-
-  // Load the packet from disk
-  if (!packet->Load(diskfile, offset, header))
-  {
-    delete packet;
-    return false;
-  }
-
   // What is the fileid
   const MD5Hash &fileid = packet->FileId();
 
@@ -1347,17 +1419,11 @@ bool Par2Repairer::LoadVerificationPacket(DiskFile *diskfile, u64 offset, PACKET
   }
 }
 
-// Finish loading the main packet
-bool Par2Repairer::LoadMainPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header)
+// Add the main packet
+bool Par2Repairer::AddMainPacket(MainPacket *packet)
 {
   // Do we already have a main packet
   if (0 != mainpacket)
-    return false;
-
-  MainPacket *packet = new MainPacket;
-
-  // Load the packet from disk;
-  if (!packet->Load(diskfile, offset, header))
   {
     delete packet;
     return false;
@@ -1368,17 +1434,11 @@ bool Par2Repairer::LoadMainPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER 
   return true;
 }
 
-// Finish loading the creator packet
-bool Par2Repairer::LoadCreatorPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header)
+// Add the creator packet
+bool Par2Repairer::AddCreatorPacket(CreatorPacket *packet)
 {
   // Do we already have a creator packet
   if (0 != creatorpacket)
-    return false;
-
-  CreatorPacket *packet = new CreatorPacket;
-
-  // Load the packet from disk;
-  if (!packet->Load(diskfile, offset, header))
   {
     delete packet;
     return false;
@@ -1389,18 +1449,9 @@ bool Par2Repairer::LoadCreatorPacket(DiskFile *diskfile, u64 offset, PACKET_HEAD
   return true;
 }
 
-// Finish loading a unicode filename packet
-bool Par2Repairer::LoadUnicodeFilenamePacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header)
+// Add a unicode filename packet
+bool Par2Repairer::AddUnicodeFilenamePacket(UnicodeFilenamePacket *packet, const std::string &filename)
 {
-  UnicodeFilenamePacket *packet = new UnicodeFilenamePacket;
-
-  // Load the packet from disk
-  if (!packet->Load(diskfile, offset, header))
-  {
-    delete packet;
-    return false;
-  }
-
   // What is the fileid
   const MD5Hash &fileid = packet->FileId();
 
@@ -1433,7 +1484,7 @@ bool Par2Repairer::LoadUnicodeFilenamePacket(DiskFile *diskfile, u64 offset, PAC
   {
     errorlog.Warn(wcPacketDiscarded,
                   "Unicode filename packet which does not hold UTF-16 discarded",
-                  diskfile->FileName());
+                  filename);
     return false;
   }
 
@@ -1529,13 +1580,7 @@ bool Par2Repairer::LoadPacketsFromOtherFiles(std::string filename)
     par2list.splice(par2list.end(), *filesu);
 
     // Load packets from each file that was found
-    for (std::list<std::string>::const_iterator s=par2list.begin(); s!=par2list.end(); ++s)
-    {
-      if (IsCancelled())
-        break;
-
-      LoadPacketsFromFile(*s);
-    }
+    LoadPacketsFromFiles(std::vector<std::string>(par2list.begin(), par2list.end()));
 
     // delete files;  Taken care of by unique_ptr<>
     // delete filesu;
@@ -1547,19 +1592,12 @@ bool Par2Repairer::LoadPacketsFromOtherFiles(std::string filename)
 // Load packets from any other PAR2 files whose names are given on the command line
 bool Par2Repairer::LoadPacketsFromExtraFiles(const std::vector<std::string> &extrafiles)
 {
-  for (std::vector<std::string>::const_iterator i=extrafiles.begin(); i!=extrafiles.end(); i++)
-  {
-    if (IsCancelled())
-      break;
+  // Those with a .par2 / .PAR2 / .Par2 extension
+  std::vector<std::string> par2files;
+  std::copy_if(extrafiles.begin(), extrafiles.end(), std::back_inserter(par2files),
+               [](const std::string &filename) {return IsPar2Filename(filename);});
 
-    std::string filename = *i;
-
-    // If the filename has a .par2 / .PAR2 / .Par2 extension
-    if (IsPar2Filename(filename))
-    {
-      LoadPacketsFromFile(filename);
-    }
-  }
+  LoadPacketsFromFiles(par2files);
 
   return true;
 }

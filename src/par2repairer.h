@@ -143,19 +143,50 @@ protected:
   Result RepairFiles(const size_t memorylimit, const std::string &basepath,
                      bool verifyafter = true, const bool inplacerepair = false);
 
+  // A packet read from a PAR2 file. Only the member for its type is set.
+  struct ReadPacket
+  {
+    MD5Hash                                setid;
+    std::unique_ptr<RecoveryPacket>        recovery;
+    std::unique_ptr<VerificationPacket>    verification;
+    std::unique_ptr<DescriptionPacket>     description;
+    std::unique_ptr<MainPacket>            main;
+    std::unique_ptr<CreatorPacket>         creator;
+    std::unique_ptr<UnicodeFilenamePacket> unicodename;
+  };
+
+  // What reading one PAR2 file found, before it is added to the set
+  struct PacketFile
+  {
+    std::string               filename;
+    DiskFile                 *diskfile = 0;
+    std::unique_ptr<DiskFile> created;          // Set when diskfile is new
+    bool                      read = false;     // Whether it was opened and read
+    bool                      cutshort = false; // A cancel stopped the reading before its end
+    u64                       filesize = 0;
+    std::vector<ReadPacket>   packets;
+  };
+
   // Load packets from the specified file, clearing opened if it could not be opened
   bool LoadPacketsFromFile(const std::string &filename, bool reread = false, bool *opened = 0);
-  // Finish loading a recovery packet
-  bool LoadRecoveryPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);
-  // Finish loading a file description packet
-  bool LoadDescriptionPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);
-  // Finish loading a file verification packet
-  bool LoadVerificationPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);
-  // Finish loading the main packet
-  bool LoadMainPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);
-  // Finish loading the creator packet
-  bool LoadCreatorPacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);
-  bool LoadUnicodeFilenamePacket(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);
+  // Load packets from several files at once
+  void LoadPacketsFromFiles(const std::vector<std::string> &filenames);
+  // Whether a PAR2 file has already been read
+  bool PacketFileDone(const std::string &filename, bool reread);
+  // Open a PAR2 file to be read, false if it cannot be
+  bool OpenPacketFile(PacketFile &file);
+  // Read the packets of an opened PAR2 file and close it. Safe to run on
+  // several files at once.
+  void ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress);
+  // Add what was read from a PAR2 file to the set
+  void AddPacketFile(PacketFile &file);
+  // Add a packet to the set, taking ownership of it, false if it is not used
+  bool AddRecoveryPacket(RecoveryPacket *packet);
+  bool AddDescriptionPacket(DescriptionPacket *packet);
+  bool AddVerificationPacket(VerificationPacket *packet);
+  bool AddMainPacket(MainPacket *packet);
+  bool AddCreatorPacket(CreatorPacket *packet);
+  bool AddUnicodeFilenamePacket(UnicodeFilenamePacket *packet, const std::string &filename);
 
   // Load packets from other PAR2 files with names based on the original PAR2 file
   bool LoadPacketsFromOtherFiles(std::string filename);

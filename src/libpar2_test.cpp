@@ -1435,6 +1435,116 @@ int test17() {
   return failed;
 }
 
+// The volumes of a set are read several at once, and are still added to it,
+// and reported, one file at a time in the order they are listed
+int test18() {
+  const char *const datafile = "libpar2_test18.data";
+  const char *const leftovers[] = {datafile, "libpar2_test18.par2",
+                                   "libpar2_test18.vol0+2.par2", "libpar2_test18.vol2+2.par2",
+                                   "libpar2_test18.vol4+2.par2", "libpar2_test18.vol6+2.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    for (int i = 0; i < 20 * 4096; ++i)
+      data.put((char)(i * 13 + i / 256 + i / 4099));
+  }
+
+  // Records the loading of each file, in the order it is reported
+  class Loads : public Par2Observer
+  {
+  public:
+    void OnFile(Phase phase, const std::string &filename) override
+    {
+      if (phase == phLoading)
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back("start " + filename);
+      }
+    }
+    void OnFileDone(Phase phase, const Par2FileResult &result) override
+    {
+      if (phase == phLoading)
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back("done " + result.filename);
+        blocks += result.blocksfound;
+      }
+    }
+    std::mutex mutex;
+    std::vector<std::string> events;
+    u32 blocks = 0;
+  };
+
+  int failed = 0;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(8);
+  creator.SetRecoveryFileScheme(scUniform, 4);
+
+  Result result = creator.Create("libpar2_test18");
+  if (result != eSuccess) {
+    std::cerr << "creating the set returned " << result << std::endl;
+    failed = 1;
+  }
+
+  for (u32 threads = 1; threads <= 4 && !failed; threads *= 4) {
+    Loads loads;
+    Par2Verifier verifier("");
+    verifier.SetThreadCounts(threads, threads);
+    verifier.SetObserver(&loads);
+
+    Par2SetInfo info;
+    result = verifier.AddPar2File("libpar2_test18.par2");
+    if (result != eSuccess || !verifier.GetSetInfo(&info)) {
+      std::cerr << "loading at " << threads << " threads returned " << result << std::endl;
+      failed = 1;
+      break;
+    }
+
+    if (info.recoveryblockcount != 8 || loads.blocks != 8) {
+      std::cerr << "loading at " << threads << " threads found " << info.recoveryblockcount
+                << " recovery blocks, and reported " << loads.blocks << std::endl;
+      failed = 1;
+    }
+
+    // Each file is reported whole before the next, the index file first and
+    // the volumes in the order their names sort in
+    if (loads.events.size() != 10) {
+      std::cerr << "loading reported " << loads.events.size() << " events rather than 10" << std::endl;
+      failed = 1;
+    } else {
+      std::vector<std::string> names;
+      for (size_t i = 0; i < loads.events.size(); i += 2) {
+        const std::string started = loads.events[i].substr(6);
+        if (loads.events[i].compare(0, 6, "start ") != 0 || loads.events[i + 1] != "done " + started) {
+          std::cerr << "loading reported " << loads.events[i] << " then " << loads.events[i + 1] << std::endl;
+          failed = 1;
+        }
+        names.push_back(started);
+      }
+      if (!std::is_sorted(names.begin() + 1, names.end())) {
+        std::cerr << "the volumes were not reported in order" << std::endl;
+        failed = 1;
+      }
+    }
+
+    if (!failed && verifier.Verify() != eSuccess) {
+      std::cerr << "verifying after loading at " << threads << " threads failed" << std::endl;
+      failed = 1;
+    }
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -1502,6 +1612,10 @@ int main() {
   }
   if (test17()) {
     std::cerr << "FAILED: test17" << std::endl;
+    return 1;
+  }
+  if (test18()) {
+    std::cerr << "FAILED: test18" << std::endl;
     return 1;
   }
 
