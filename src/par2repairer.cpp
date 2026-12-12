@@ -2982,23 +2982,21 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
           scanoffset = 0;
         }
 
-        // No block is expected next, so step on past every offset whose CRC
-        // no block has, up to a block from where this pass started and short
-        // of the next skip
-        u64 limit = std::min(rangeend, oldoffset + blocksize);
-        if (scanskip > 0)
+        // Step past offsets whose CRC no block has, up to a block from
+        // oldoffset and short of the next skip
+        if (scanskip == 0 || scanoffset + 1 < scandistance)
         {
-          limit = scanoffset + 1 < scandistance
-                  ? std::min(limit, filechecksummer.Offset() + (scandistance - 1 - scanoffset))
-                  : 0;
+          u64 limit = std::min(rangeend, oldoffset + blocksize);
+          if (scanskip > 0)
+            limit = std::min(limit, filechecksummer.Offset() + (scandistance - 1 - scanoffset));
+
+          const u64 slidefrom = filechecksummer.Offset();
+          if (!filechecksummer.StepWhileRuledOut(verificationhashtable.Filter(), limit))
+            return false;
+
+          if (scanskip > 0)
+            scanoffset += filechecksummer.Offset() - slidefrom;
         }
-
-        const u64 slidefrom = filechecksummer.Offset();
-        if (!filechecksummer.StepWhileRuledOut(verificationhashtable.Filter(), limit))
-          return false;
-
-        if (scanskip > 0 && filechecksummer.Offset() > slidefrom)
-          scanoffset += filechecksummer.Offset() - slidefrom;
       }
     }
   }
