@@ -285,13 +285,18 @@ public:
   //   sourcefile  - Which source file we would prefer to find a match for
   //                 if there are more than one possible match (with the
   //                 same crc and hash).
-  //   checksummer - Provides the crc and hash values being tested.
+  //   checksummer - Provides the crc and hash values being tested: a
+  //                 FileCheckSummer, or a SearchWindow.
   //   duplicate   - Set on return if the match would have been valid except
   //                 for the fact that the block has already been found.
+  template <class Window>
   const VerificationHashEntry* FindMatch(const VerificationHashEntry *nextentry,
                                          const Par2RepairerSourceFile *sourcefile,
-                                         FileCheckSummer &checksummer,
+                                         Window &checksummer,
                                          bool &duplicate) const;
+
+  // Whether some block has the crc and hash of the checksummer's window
+  bool Holds(FileCheckSummer &checksummer) const;
 
   // Look up based on the block crc
   const VerificationHashEntry* Lookup(u32 crc) const;
@@ -327,9 +332,20 @@ inline const VerificationHashEntry* VerificationHashTable::Lookup(const Verifica
   return VerificationHashEntry::Search(entry, hash);
 }
 
+inline bool VerificationHashTable::Holds(FileCheckSummer &checksummer) const
+{
+  const u32 crc = checksummer.Checksum();
+  if (!crcfilter.MayContain(crc))
+    return false;
+
+  const VerificationHashEntry *entry = Lookup(crc);
+  return 0 != entry && 0 != VerificationHashEntry::Search(entry, checksummer.Hash());
+}
+
+template <class Window>
 inline const VerificationHashEntry* VerificationHashTable::FindMatch(const VerificationHashEntry *suggestedentry,
                                                                      const Par2RepairerSourceFile *sourcefile,
-                                                                     FileCheckSummer &checksummer,
+                                                                     Window &checksummer,
                                                                      bool &duplicate) const
 {
   duplicate = false;
