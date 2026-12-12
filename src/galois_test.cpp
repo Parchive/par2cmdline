@@ -42,7 +42,7 @@ using namespace par2;
 
 
 template<typename gtype, typename utype>
-int test_field(const gtype a, const gtype b, const gtype c, const gtype zero, const gtype one, int max_value) {
+int test_field(const gtype a, const gtype b, const gtype c, const gtype zero, const gtype one, int max_value, bool search_inverses) {
 
   if ( (a+b)+c != a+(b+c) ) {
     std::cerr << "addative associativity fails for "
@@ -97,6 +97,19 @@ int test_field(const gtype a, const gtype b, const gtype c, const gtype zero, co
   }
 
 
+  if (a + (zero - a) != zero) {
+    std::cerr << "value " << ((int) (utype) a) << " has no addative inverse at zero-a" << std::endl;
+    return 1;
+  }
+
+  if (a != zero && a * (one / a) != one) {
+    std::cerr << "value " << ((int) (utype) a) << " has no multiplicative inverse at one/a" << std::endl;
+    return 1;
+  }
+
+  if (!search_inverses)
+    return 0;
+
   // search for inverses
   int addative_inverse = -1;
   int multiplicative_inverse = -1;
@@ -143,7 +156,7 @@ int test_field_many(const gtype zero, const gtype one, int max_value) {
   srand(345087209);
 
   for (int i = 0; i < 256*256; i++) {
-    if (test_field<gtype, utype>( gtype(i%max_value), gtype(rand() % max_value), gtype(rand() % max_value), zero, one, max_value)) {
+    if (test_field<gtype, utype>( gtype(i%max_value), gtype(rand() % max_value), gtype(rand() % max_value), zero, one, max_value, max_value <= 256 || i % 257 == 0)) {
       return 1;
     }
   }
