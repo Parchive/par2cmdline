@@ -228,9 +228,7 @@ inline const VerificationHashEntry* VerificationHashEntry::Search(const Verifica
 }
 
 // One bit for each value the low bits of a block CRC can take, set for the CRCs
-// of the blocks in the table. A clear bit proves that no block has the CRC, which
-// is the answer at nearly every offset of a sliding scan, and the check is a
-// single read from a small array instead of a walk into the hash table.
+// of the blocks in the table. A clear bit proves that no block has the CRC.
 class CrcFilter
 {
 public:
