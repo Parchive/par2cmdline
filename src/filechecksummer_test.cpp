@@ -347,7 +347,7 @@ static bool TestFileSize(u64 blocksize, u64 filesize)
 // Blocks large enough for the slide to run several windows side by side.
 // The windows let through land at the boundaries between the side by side
 // windows, early in a later one and late in an earlier one, at every offset,
-// and at offsets chosen at random.
+// at every other offset, and at offsets chosen at random.
 static bool TestSideBySide()
 {
   const u64 blocksize = 4096;
@@ -371,9 +371,13 @@ static bool TestSideBySide()
   offsetsets.push_back({});
   offsetsets.push_back({1000, 1030, 2050, 3070, 5100, 6150, 7170, 9000});
 
-  std::vector<u64> all, boundaries, random;
+  std::vector<u64> all, alternate, boundaries, random;
   for (u64 offset = 0; offset < filesize; offset++)
+  {
     all.push_back(offset);
+    if (offset & 1)
+      alternate.push_back(offset);
+  }
   for (u64 offset = 0; offset < filesize; offset += 1023)
   {
     boundaries.push_back(offset);
@@ -387,6 +391,7 @@ static bool TestSideBySide()
     seed ^= seed >> 29;
   }
   offsetsets.push_back(all);
+  offsetsets.push_back(alternate);
   offsetsets.push_back(boundaries);
   offsetsets.push_back(random);
 
