@@ -3080,8 +3080,7 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
   // Distance to skip forward if we don't find a block
   u64 scanskip = skipdata ? blocksize - scandistance : 0;
 
-  // The search of a range can be shared out in chunks between the threads of
-  // the pool, each of which needs room for two blocks
+  // How many chunks the search of a range can be shared out in
   const u32 maxchunks = (blockpool && blockpool->ThreadCount() >= 2 && !renameonly
                          && scanskip == 0 && !computefilehashes)
                         ? (u32)std::min<u64>(8, scanmemorylimit / std::max(1u, filethreads) / (2 * blocksize))
@@ -3106,16 +3105,21 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
     return entry;
   };
 
+  auto reportgap = [&](const u64 from, const u64 to)
+  {
+    if (from < to && observer && verbosity >= vbVerbose)
+    {
+      observer->OnDetail(vbVerbose, "No data found between offset " + std::to_string(from)
+                                  + " and " + std::to_string(to));
+    }
+  };
+
   // Record the block found at offset when nextentry was the one expected
   // there. Returns false when a rename-only scan is to stop.
   auto takematch = [&](const VerificationHashEntry *currententry, const u64 offset,
                        const VerificationHashEntry *nextentry, const u64 lastmatchoffset)
   {
-    if (lastmatchoffset < offset && observer && verbosity >= vbVerbose)
-    {
-      observer->OnDetail(vbVerbose, "No data found between offset " + std::to_string(lastmatchoffset)
-                                  + " and " + std::to_string(offset));
-    }
+    reportgap(lastmatchoffset, offset);
 
     // Is this the first match
     if (count == 0)
@@ -3296,11 +3300,7 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
     for (; chunk < chunks.size(); ++chunk)
       passover(chunks[chunk]);
 
-    if (lastmatchoffset < offset && observer && verbosity >= vbVerbose)
-    {
-      observer->OnDetail(vbVerbose, "No data found between offset " + std::to_string(lastmatchoffset)
-                                  + " and " + std::to_string(offset));
-    }
+    reportgap(lastmatchoffset, offset);
 
     continue;
   }
@@ -3437,17 +3437,11 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
   if (filechecksummer.Offset() >= rangeend)
     progress.Add(filechecksummer.Offset() - oldoffset);
 
-  if (lastmatchoffset < filechecksummer.Offset() && observer && verbosity >= vbVerbose)
-  {
-    observer->OnDetail(vbVerbose, "No data found between offset " + std::to_string(lastmatchoffset)
-                                + " and " + std::to_string(filechecksummer.Offset()));
-  }
+  reportgap(lastmatchoffset, filechecksummer.Offset());
 
   }
 
-  // Get the Full and 16k hash values of the file. A search shared out between
-  // threads did not read the file in order, and is never asked for the hash
-  // of the whole of it.
+  // Get the Full and 16k hash values of the file
   if (wholefilesearched && searchshared)
   {
     std::vector<char> head((size_t)std::min<u64>(16384, filesize));
