@@ -90,6 +90,7 @@ par2_add_unit_test(foreach_parallel_test LINK_LIBPAR2)
 par2_add_unit_test(taskpool_test LINK_LIBPAR2)
 par2_add_unit_test(verificationhashtable_test LINK_LIBPAR2)
 par2_add_unit_test(bufferpool_test LINK_LIBPAR2)
+par2_add_unit_test(searchchunks_test LINK_LIBPAR2)
 
 if(NOT PAR2_BUILD_TOOL)
   return()

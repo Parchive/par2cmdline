@@ -322,6 +322,7 @@ typedef enum
 #include "filechecksummer.h"
 #include "reference_hasher.h"
 #include "verificationhashtable.h"
+#include "searchchunks.h"
 
 #include "par2creator.h"
 #include "par2repairer.h"

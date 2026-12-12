@@ -179,6 +179,7 @@ add_library(libpar2 STATIC
   src/unicodedata.h
   src/unicodefilenamepacket.cpp src/unicodefilenamepacket.h
   src/verificationhashtable.cpp src/verificationhashtable.h
+  src/searchchunks.h
   src/verificationpacket.cpp src/verificationpacket.h
   src/libpar2.cpp src/libpar2internal.h
   ${PAR2_PUBLIC_HEADERS}
