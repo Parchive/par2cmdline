@@ -2851,6 +2851,55 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
   return true;
 }
 
+bool Par2Repairer::CollectCandidates(DiskFile *diskfile, SearchChunk &chunk, u64 offset, ProgressMeter<u64> &progress)
+{
+  const size_t room = (size_t)std::max<u64>(1024, 2 * (chunk.end - offset) / blocksize);
+
+  chunk.candidates.clear();
+
+  FileCheckSummer checksummer(diskfile, blocksize, windowtable, backends, false);
+  if (!checksummer.Start(offset))
+    return false;
+
+  u64 counted = offset;
+
+  while (checksummer.Offset() < chunk.end && !IsCancelled())
+  {
+    if (!checksummer.StepWhileRuledOut(verificationhashtable.Filter(),
+                                       std::min(chunk.end, checksummer.Offset() + blocksize)))
+      return false;
+
+    if (checksummer.Offset() - counted >= blocksize)
+    {
+      progress.Add(checksummer.Offset() - counted);
+      counted = checksummer.Offset();
+    }
+
+    if (checksummer.Offset() >= chunk.end)
+      break;
+
+    if (verificationhashtable.Holds(checksummer))
+    {
+      if (chunk.candidates.size() == room)
+        break;
+
+      SearchCandidate candidate;
+      candidate.offset = checksummer.Offset();
+      candidate.crc = checksummer.Checksum();
+      candidate.hash = checksummer.Hash();
+      chunk.candidates.push_back(candidate);
+    }
+
+    if (!checksummer.Step())
+      return false;
+  }
+
+  chunk.reached = std::min(chunk.end, checksummer.Offset());
+  progress.Add(chunk.reached - counted);
+
+  return true;
+}
+
 // Perform a sliding window scan of the DiskFile looking for blocks of data that
 // might belong to any of the source files (for which a verification packet was
 // available). If a block of data might be from more than one source file, prefer
@@ -3031,10 +3080,230 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
   // Distance to skip forward if we don't find a block
   u64 scanskip = skipdata ? blocksize - scandistance : 0;
 
+  // The search of a range can be shared out in chunks between the threads of
+  // the pool, each of which needs room for two blocks
+  const u32 maxchunks = (blockpool && blockpool->ThreadCount() >= 2 && !renameonly
+                         && scanskip == 0 && !computefilehashes)
+                        ? (u32)std::min<u64>(8, scanmemorylimit / std::max(1u, filethreads) / (2 * blocksize))
+                        : 1;
+  bool searchshared = false;
+
+  // The block the window holds, chosen again under the claim lock so that two
+  // files cannot both claim the same block, which is left held when one is
+  // chosen
+  auto findmatch = [&](auto &window, const VerificationHashEntry *nextentry,
+                       std::unique_lock<std::mutex> &claim, bool &duplicate)
+  {
+    const VerificationHashEntry *entry = verificationhashtable.FindMatch(nextentry, sourcefile, window, duplicate);
+    if (entry != 0 && blocksallocated)
+    {
+      claim.lock();
+      entry = verificationhashtable.FindMatch(nextentry, sourcefile, window, duplicate);
+      if (entry == 0)
+        claim.unlock();
+    }
+
+    return entry;
+  };
+
+  // Record the block found at offset when nextentry was the one expected
+  // there. Returns false when a rename-only scan is to stop.
+  auto takematch = [&](const VerificationHashEntry *currententry, const u64 offset,
+                       const VerificationHashEntry *nextentry, const u64 lastmatchoffset)
+  {
+    if (lastmatchoffset < offset && observer && verbosity >= vbVerbose)
+    {
+      observer->OnDetail(vbVerbose, "No data found between offset " + std::to_string(lastmatchoffset)
+                                  + " and " + std::to_string(offset));
+    }
+
+    // Is this the first match
+    if (count == 0)
+    {
+      // Which source file was it
+      sourcefile = currententry->SourceFile();
+
+      // If the first match found was not actually the first block
+      // for the source file, or it was not at the start of the
+      // data file: then this is a partial match.
+      if (!currententry->FirstBlock() || offset != 0)
+      {
+        matchtype = ePartialMatch;
+
+        // In rename-only mode, skip files that are not perfect matches
+        if (renameonly)
+          return false;
+      }
+    }
+    else
+    {
+      // If the match found is not the one which was expected
+      // then this is a partial match
+
+      if (currententry != nextentry)
+      {
+        matchtype = ePartialMatch;
+
+        // In rename-only mode, skip files that are not perfect matches
+        if (renameonly)
+          return false;
+      }
+
+      // Is the match from a different source file
+      if (sourcefile != currententry->SourceFile())
+      {
+        multipletargets = true;
+      }
+    }
+
+    // Record the match
+    if (blocksallocated)
+      currententry->SetBlock(diskfile, offset);
+
+    // Update the number of matches found
+    count++;
+
+    if (!atownoffset.empty() && currententry->SourceFile() == expectedfile)
+    {
+      const size_t blocknumber = currententry->GetDataBlock() - &*expectedfile->SourceBlocks();
+      if (blocknumber < atownoffset.size() && offset == (u64)blocknumber * blocksize)
+        atownoffset[blocknumber] = 1;
+    }
+
+    return true;
+  };
+
   for (size_t range=0; range<searchranges.size(); ++range)
   {
   const u64 rangestart = searchranges[range].first;
   const u64 rangeend = searchranges[range].second;
+
+  const std::vector<u64> bounds = PlanSearchChunks(rangestart, rangeend, blocksize, maxchunks);
+  if (bounds.size() > 2)
+  {
+    searchshared = true;
+
+    if (observer && verbosity >= vbDebug)
+    {
+      observer->OnDetail(vbDebug, "[DEBUG] searching offset " + std::to_string(rangestart) + " to "
+                                + std::to_string(rangeend) + " in " + std::to_string(bounds.size() - 1) + " chunks");
+    }
+
+    // Each chunk collects the windows some block may be at on a thread of its
+    // own, and the blocks are then taken from them in file order, just as the
+    // window sliding through the range would take them
+    std::vector<SearchChunk> chunks(bounds.size() - 1);
+    for (size_t chunk = 0; chunk < chunks.size(); ++chunk)
+    {
+      chunks[chunk].start = chunks[chunk].reached = bounds[chunk];
+      chunks[chunk].end = bounds[chunk + 1];
+    }
+
+    std::atomic<bool> readfailed(false);
+    auto collect = [&](const size_t chunk)
+    {
+      if (!CollectCandidates(diskfile, chunks[chunk], chunks[chunk].start, progress))
+        readfailed = true;
+    };
+
+    TaskPool::Batch batch;
+    blockpool->Submit(batch, 0, chunks.size(), collect);
+    blockpool->Wait(batch);
+
+    if (readfailed)
+      return false;
+
+    // The windows of a chunk beyond where its candidates stop are not looked
+    // at, and count as searched all the same
+    auto passover = [&](SearchChunk &chunk)
+    {
+      if (!IsCancelled())
+        progress.Add(chunk.end - chunk.reached);
+      chunk.reached = chunk.end;
+    };
+
+    const VerificationHashEntry *nextentry = 0;
+    u64 lastmatchoffset = rangestart;
+    u64 offset = rangestart;
+    size_t chunk = 0;
+    size_t next = 0;
+
+    while (offset < rangeend && !IsCancelled())
+    {
+      while (offset >= chunks[chunk].end)
+      {
+        passover(chunks[chunk]);
+        ++chunk;
+        next = 0;
+      }
+
+      SearchChunk &current = chunks[chunk];
+
+      // A chunk which ran out of room collects more from here
+      if (offset >= current.reached)
+      {
+        progress.Add(offset - current.reached);
+        if (!CollectCandidates(diskfile, current, offset, progress))
+          return false;
+        next = 0;
+        continue;
+      }
+
+      const std::vector<SearchCandidate> &candidates = current.candidates;
+      while (next < candidates.size() && candidates[next].offset < offset)
+        ++next;
+
+      const SearchCandidate *candidate = next < candidates.size() && candidates[next].offset == offset
+                                         ? &candidates[next] : 0;
+
+      // No block is at a window which is not a candidate, other than the one
+      // expected after a block
+      if (candidate == 0 && nextentry == 0)
+      {
+        offset = next < candidates.size() ? candidates[next].offset : current.reached;
+        matchtype = ePartialMatch;
+        continue;
+      }
+
+      SearchWindow window(filechecksummer, blocksize, filesize, offset, candidate);
+      std::unique_lock<std::mutex> claim(blockClaimMutex, std::defer_lock);
+      bool duplicate;
+      const VerificationHashEntry *currententry = findmatch(window, nextentry, claim, duplicate);
+
+      if (window.Failed())
+        return false;
+
+      if (currententry != 0)
+      {
+        if (!takematch(currententry, offset, nextentry, lastmatchoffset))
+          return true;
+
+        if (claim.owns_lock())
+          claim.unlock();
+
+        nextentry = currententry->Next();
+        offset = std::min(filesize, offset + std::min(blocksize, currententry->GetDataBlock()->GetLength()));
+        lastmatchoffset = offset;
+      }
+      else
+      {
+        matchtype = ePartialMatch;
+        nextentry = 0;
+        ++offset;
+      }
+    }
+
+    for (; chunk < chunks.size(); ++chunk)
+      passover(chunks[chunk]);
+
+    if (lastmatchoffset < offset && observer && verbosity >= vbVerbose)
+    {
+      observer->OnDetail(vbVerbose, "No data found between offset " + std::to_string(lastmatchoffset)
+                                  + " and " + std::to_string(offset));
+    }
+
+    continue;
+  }
 
   if (!filechecksummer.Start(rangestart))
     return false;
@@ -3072,87 +3341,17 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
     bool duplicate;
 
     // Look for a match
-    const VerificationHashEntry *currententry = verificationhashtable.FindMatch(nextentry, sourcefile, filechecksummer, duplicate);
-
-    // A match is chosen again under the claim lock, so that two files cannot
-    // both claim the same block
     std::unique_lock<std::mutex> claim(blockClaimMutex, std::defer_lock);
-    if (currententry != 0 && blocksallocated)
-    {
-      claim.lock();
-      currententry = verificationhashtable.FindMatch(nextentry, sourcefile, filechecksummer, duplicate);
-      if (currententry == 0)
-        claim.unlock();
-    }
+    const VerificationHashEntry *currententry = findmatch(filechecksummer, nextentry, claim, duplicate);
 
     // Did we find a match
     if (currententry != 0)
     {
-      if (lastmatchoffset < filechecksummer.Offset() && observer && verbosity >= vbVerbose)
-      {
-        observer->OnDetail(vbVerbose, "No data found between offset " + std::to_string(lastmatchoffset)
-                                    + " and " + std::to_string(filechecksummer.Offset()));
-      }
+      if (!takematch(currententry, filechecksummer.Offset(), nextentry, lastmatchoffset))
+        return true;
 
-      // Is this the first match
-      if (count == 0)
-      {
-        // Which source file was it
-        sourcefile = currententry->SourceFile();
-
-        // If the first match found was not actually the first block
-        // for the source file, or it was not at the start of the
-        // data file: then this is a partial match.
-        if (!currententry->FirstBlock() || filechecksummer.Offset() != 0)
-        {
-          matchtype = ePartialMatch;
-
-          // In rename-only mode, skip files that are not perfect matches
-          if (renameonly)
-          {
-            return true;
-          }
-        }
-      }
-      else
-      {
-        // If the match found is not the one which was expected
-        // then this is a partial match
-
-        if (currententry != nextentry)
-        {
-          matchtype = ePartialMatch;
-
-          // In rename-only mode, skip files that are not perfect matches
-          if (renameonly)
-          {
-            return true;
-          }
-        }
-
-        // Is the match from a different source file
-        if (sourcefile != currententry->SourceFile())
-        {
-          multipletargets = true;
-        }
-      }
-
-      if (blocksallocated)
-      {
-        // Record the match
-        currententry->SetBlock(diskfile, filechecksummer.Offset());
+      if (claim.owns_lock())
         claim.unlock();
-      }
-
-      // Update the number of matches found
-      count++;
-
-      if (!atownoffset.empty() && currententry->SourceFile() == expectedfile)
-      {
-        const size_t blocknumber = currententry->GetDataBlock() - &*expectedfile->SourceBlocks();
-        if (blocknumber < atownoffset.size() && filechecksummer.Offset() == (u64)blocknumber * blocksize)
-          atownoffset[blocknumber] = 1;
-      }
 
       // What entry do we expect next
       nextentry = currententry->Next();
@@ -3246,9 +3445,23 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
 
   }
 
-  // Get the Full and 16k hash values of the file
-  if (wholefilesearched)
+  // Get the Full and 16k hash values of the file. A search shared out between
+  // threads did not read the file in order, and is never asked for the hash
+  // of the whole of it.
+  if (wholefilesearched && searchshared)
+  {
+    std::vector<char> head((size_t)std::min<u64>(16384, filesize));
+    if (!diskfile->Read(0, head.data(), head.size()))
+      return false;
+
+    FileHasher filehasher(backends, false);
+    filehasher.Update(0, head.data(), head.size());
+    filehasher.GetHashes(filesize, hashfull, hash16k);
+  }
+  else if (wholefilesearched)
+  {
     filechecksummer.GetFileHashes(hashfull, hash16k);
+  }
 
   }
 

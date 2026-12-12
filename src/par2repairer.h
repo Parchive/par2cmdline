@@ -301,6 +301,10 @@ protected:
                     MD5Hash                 &hash16k,    // [out]    The hash of the first 16k
                     Par2FileResult          &result);    // [out]    What the scan found
 
+  // Collect the candidates of the chunk from offset onwards, until there is no
+  // room for more, and move its reached on to where they stop
+  bool CollectCandidates(DiskFile *diskfile, SearchChunk &chunk, u64 offset, ProgressMeter<u64> &progress);
+
   // Find out how much data we have found
   void UpdateVerificationResults(void);
 

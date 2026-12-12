@@ -21,6 +21,8 @@
 #include <iostream>
 #include <fstream>
 #include <iterator>
+#include <random>
+#include <sstream>
 #include <stdlib.h>
 
 
@@ -1969,6 +1971,179 @@ int test22() {
   return failed;
 }
 
+static std::string RandomBytes(size_t length, unsigned seed) {
+  std::mt19937 rng(seed);
+  std::string bytes(length, '\0');
+  for (char &byte : bytes)
+    byte = (char)rng();
+  return bytes;
+}
+
+static void Put(std::string &file, size_t offset, const std::string &bytes) {
+  file.replace(offset, bytes.size(), bytes);
+}
+
+static std::string Blocks(const std::string &file, size_t first, size_t count) {
+  return file.substr(first * 4096, count * 4096);
+}
+
+static void WriteFile(const std::string &name, const std::string &content) {
+  std::ofstream file(name.c_str(), std::ofstream::out | std::ofstream::binary);
+  file << content;
+}
+
+// Everything a verify reports, other than how the search of a file was shared
+// out between threads, which is counted
+class ScanReport : public Par2Observer
+{
+public:
+  ScanReport() : splits(0) {}
+
+  void OnDetail(Verbosity, const std::string &text) override
+  {
+    if (0 == text.compare(0, 18, "[DEBUG] searching "))
+      ++splits;
+    else
+      lines.push_back(text);
+  }
+
+  void OnFileDone(Phase phase, const Par2FileResult &result) override
+  {
+    std::ostringstream line;
+    line << "phase " << phase << ' ' << result.filename << " exists " << result.exists
+         << " target " << result.target << " scanned " << result.scanned
+         << " found " << result.blocksfound << " complete " << result.complete
+         << " matched " << result.matchedfilename << " several " << result.severalfiles
+         << " duplicates " << result.duplicateblocks << " skipped " << result.skippedbytes;
+    lines.push_back(line.str());
+  }
+
+  void OnWarning(const Par2Warning &warning) override {lines.push_back("warning " + warning.message);}
+  void OnError(const Par2Error &error) override {lines.push_back("error " + error.message);}
+
+  std::vector<std::string> lines;
+  u32 splits;
+};
+
+// Verifies the set with the extra files, as one thread or as nthreads threads
+// reading one file at a time
+static Result VerifyReporting(const std::string &par2file, const std::vector<std::string> &extrafiles,
+                              u32 nthreads, ScanReport &report) {
+  Par2Verifier verifier("");
+  verifier.SetThreadCounts(nthreads, 1);
+  verifier.SetVerbosity(vbDebug);
+  verifier.SetObserver(&report);
+
+  Result result = verifier.AddPar2File(par2file);
+  if (result == eSuccess)
+    result = verifier.Verify(extrafiles);
+
+  return result;
+}
+
+// The set verifies as it does on one thread when four threads share out the
+// search of a file
+static int SearchesAlike(const std::string &par2file, const std::vector<std::string> &extrafiles) {
+  ScanReport serial;
+  ScanReport split;
+  const Result serialresult = VerifyReporting(par2file, extrafiles, 1, serial);
+  const Result splitresult = VerifyReporting(par2file, extrafiles, 4, split);
+
+  if (serialresult != splitresult) {
+    std::cerr << "one thread returned " << serialresult << " and four " << splitresult << std::endl;
+    return 1;
+  }
+
+  for (size_t line = 0; line < std::max(serial.lines.size(), split.lines.size()); ++line) {
+    const std::string one = line < serial.lines.size() ? serial.lines[line] : "(nothing)";
+    const std::string four = line < split.lines.size() ? split.lines[line] : "(nothing)";
+    if (one != four) {
+      std::cerr << "report line " << line << " differs:\n  one thread:   " << one
+                << "\n  four threads: " << four << std::endl;
+      return 1;
+    }
+  }
+
+  if (split.splits == 0) {
+    std::cerr << "four threads did not share out the search of any file" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+// Two missing files are found in extra files which the search shares out in
+// chunks of 4 MiB: a run of blocks at an odd offset, blocks straddling the
+// boundaries between chunks, candidates a quarter of a block apart which
+// overlap across a boundary, a short last block followed by other data and one
+// at the end of a file, and blocks which the two files share
+int test23() {
+  const std::string first = "libpar2_test23.a";
+  const std::string second = "libpar2_test23.b";
+  const std::string extra1 = "libpar2_test23.x";
+  const std::string extra2 = "libpar2_test23.y";
+  const char *const leftovers[] = {"libpar2_test23.a", "libpar2_test23.b", "libpar2_test23.x",
+                                   "libpar2_test23.y", "libpar2_test23.par2",
+                                   "libpar2_test23.vol0+1.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  const size_t MiB = 1024 * 1024;
+
+  const std::string quarter = RandomBytes(1024, 1);
+  std::string periodic;
+  while (periodic.size() < 4 * 4096)
+    periodic += quarter;
+
+  std::string a = RandomBytes(40 * 4096 - 1000, 2);
+  Put(a, 20 * 4096, periodic.substr(0, 4 * 4096));
+
+  std::string b = RandomBytes(30 * 4096 - 500, 3);
+  Put(b, 5 * 4096, Blocks(a, 10, 2));
+
+  WriteFile(first, a);
+  WriteFile(second, b);
+
+  int failed = 0;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>{first, second});
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(1);
+
+  Result result = creator.Create("libpar2_test23");
+  if (result != eSuccess) {
+    std::cerr << "creating returned " << result << std::endl;
+    failed = 1;
+  } else {
+    remove(first.c_str());
+    remove(second.c_str());
+
+    std::string x = RandomBytes(16 * MiB, 4);
+    Put(x, 1000, Blocks(a, 0, 4));
+    Put(x, 4 * MiB - 1500, Blocks(a, 7, 1));
+    Put(x, 8 * MiB - 5000, periodic.substr(0, 3 * 4096) + periodic.substr(0, 3 * 1024));
+    Put(x, 10 * MiB + 333, Blocks(b, 4, 4));
+    Put(x, 12 * MiB - 9000, a.substr(37 * 4096));
+    Put(x, 13 * MiB + 77, Blocks(a, 10, 2));
+    Put(x, 16 * MiB - (b.size() - 29 * 4096), b.substr(29 * 4096));
+    WriteFile(extra1, x);
+
+    std::string y = RandomBytes(9 * MiB, 5);
+    Put(y, 5 * MiB + 11, Blocks(b, 5, 2));
+    Put(y, 6 * MiB + 13, Blocks(a, 10, 3));
+    WriteFile(extra2, y);
+
+    failed = SearchesAlike("libpar2_test23.par2", std::vector<std::string>{extra1, extra2});
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2057,6 +2232,10 @@ int main() {
 
   if (test22()) {
     std::cerr << "FAILED: test22" << std::endl;
+    return 1;
+  }
+  if (test23()) {
+    std::cerr << "FAILED: test23" << std::endl;
     return 1;
   }
 
