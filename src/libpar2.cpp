@@ -128,9 +128,12 @@ public:
 
   // setchanged reports whether the set the packets describe is now a
   // different shape, which is what makes an earlier scan of the data useless
-  Result Add(const std::string &parfilename, const bool volumes, bool *setchanged)
+  Result Add(const std::string &parfilename, const bool volumes, const u32 _nthreads,
+             const u32 _filethreads, bool *setchanged)
   {
     ClearLastError();
+
+    ApplyThreadCounts(_nthreads, _filethreads);
 
     const std::vector<std::string> none;
 
@@ -453,7 +456,7 @@ void Par2Verifier::Restart(void)
 
   for (const auto &par2file : state->par2files)
   {
-    impl->Add(par2file.first, par2file.second, 0);
+    impl->Add(par2file.first, par2file.second, state->nthreads, state->filethreads, 0);
   }
 
   state->verified = false;
@@ -655,7 +658,7 @@ try
   }
 
   bool setchanged = false;
-  const Result result = impl->Add(parfilename, volumes, &setchanged);
+  const Result result = impl->Add(parfilename, volumes, state->nthreads, state->filethreads, &setchanged);
 
   // Restart replays the scans through VerifyFile, which would otherwise leave
   // the handle holding what the replay found rather than what Add recorded
