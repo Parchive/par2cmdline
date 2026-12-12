@@ -227,6 +227,40 @@ inline const VerificationHashEntry* VerificationHashEntry::Search(const Verifica
   return entry;
 }
 
+// One bit for each value the low bits of a block CRC can take, set for the CRCs
+// of the blocks in the table. A clear bit proves that no block has the CRC.
+class CrcFilter
+{
+public:
+  // Until it is sized, every CRC may be in the table
+  CrcFilter(void) : bits(1, ~(u64)0), mask(63) {}
+
+  // About 32 bits for each block, from 2^16 to 2^20 bits (8 KiB to 128 KiB)
+  void SetSize(u32 entries)
+  {
+    u32 size = 1u << 16;
+    while (size < (u64)entries * 32 && size < (1u << 20))
+      size <<= 1;
+
+    bits.assign(size / 64, 0);
+    mask = size - 1;
+  }
+
+  void Insert(u32 crc)
+  {
+    bits[(crc & mask) >> 6] |= (u64)1 << (crc & 63);
+  }
+
+  bool MayContain(u32 crc) const
+  {
+    return 0 != ((bits[(crc & mask) >> 6] >> (crc & 63)) & 1);
+  }
+
+private:
+  std::vector<u64> bits;
+  u32              mask;
+};
+
 // The VerificationHashTable object contains all of the VerificationHashEntry objects
 // and is used to find matches for blocks of data in a target file that is being
 // scanned.
@@ -269,6 +303,7 @@ public:
 protected:
   VerificationHashEntry **hashtable;
   unsigned int hashmask;
+  CrcFilter crcfilter;
 };
 
 // Search for an entry with the specified crc
@@ -344,6 +379,9 @@ inline const VerificationHashEntry* VerificationHashTable::FindMatch(const Verif
   }
 
   // Look for other possible matches for the checksum
+  if (!crcfilter.MayContain(crc))
+    return 0;
+
   const VerificationHashEntry *nextentry = VerificationHashEntry::Search(hashtable[crc & hashmask], crc);
   if (0 == nextentry)
     return 0;
