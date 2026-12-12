@@ -136,6 +136,20 @@ protected:
   // MD5 hash of whole file and of first 16k
   FileHasher  filehasher;
 
+  // Windows ahead of the scan window that a side by side slide found its
+  // filter lets through, at positions counted from candidatebase. The slide
+  // covered every window up to coveredend, whose checksum is coveredcrc.
+  std::vector<CRCSlideCandidate> candidates;
+  size_t      candidatecount;
+  size_t      nextcandidate;
+  const void *candidatefilter;
+  const char *candidatebase;
+  const char *coveredend;
+  u32         coveredcrc;
+
+  // Whether a side by side slide ran out of room since the buffer last moved
+  bool        candidatesfull;
+
   // The last hash computed, and the window it was computed for
   bool        hashcached;
   u64         hashoffset;
@@ -149,6 +163,9 @@ protected:
 
   // Blank the part of the buffer which is beyond the end of the file
   void BlankPastEndOfFile() const;
+
+  // Forget the side by side slide's candidates
+  void DropCandidates(void);
 
 private:
   // private copy constructor to prevent any misuse.
@@ -197,6 +214,7 @@ inline bool FileCheckSummer::Step(void)
     tailpointer = outpointer = buffer;
     memset(buffer, 0, (size_t)blocksize);
     checksum = 0;
+    DropCandidates();
 
     return true;
   }
@@ -224,10 +242,17 @@ inline bool FileCheckSummer::Step(void)
   inpointer = outpointer;
   outpointer = buffer;
   tailpointer -= blocksize;
+  DropCandidates();
 
   BlankPastEndOfFile();
 
   return true;
+}
+
+inline void FileCheckSummer::DropCandidates(void)
+{
+  coveredend = 0;
+  candidatesfull = false;
 }
 
 } // namespace par2
