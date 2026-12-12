@@ -20,9 +20,12 @@
 // The scan window is a whole block wide and slides beyond the end of the
 // file, where the data reads as zeros. These tests walk files of every shape
 // around the block size with every mixture of Step and Jump, and compare the
-// window at each offset against the file data followed by those zeros.
+// window at each offset against the file data followed by those zeros. They
+// also slide the window with StepWhileRuledOut and check that it stops where
+// single steps would.
 
 #include <iostream>
+#include <set>
 #include <vector>
 
 #include "libpar2internal.h"
@@ -145,6 +148,103 @@ static bool Walk(DiskFile &diskfile,
   return true;
 }
 
+// Lets through the checksums of the windows at chosen offsets
+struct OffsetFilter
+{
+  std::set<u32> crcs;
+
+  bool MayContain(u32 crc) const
+  {
+    return crcs.count(crc) != 0;
+  }
+};
+
+// Let through the window at every spacing'th offset from the start of the
+// file. A spacing of 0 lets nothing through.
+static void ChooseOffsets(OffsetFilter &filter,
+                          const std::vector<char> &data,
+                          u64 blocksize,
+                          u64 spacing,
+                          std::vector<char> &window)
+{
+  filter.crcs.clear();
+  if (spacing == 0)
+    return;
+
+  for (u64 offset = 0; offset < data.size(); offset += spacing)
+  {
+    Window(window, data, offset, blocksize);
+    filter.crcs.insert(~0 ^ CRCUpdateBlock(~0, (size_t)blocksize, &window[0]));
+  }
+}
+
+// Slide to the end of the file from startoffset, at most distance bytes at a
+// time, stepping once past each window the filter lets through, and check
+// each stop against where single steps stop
+static bool Slide(DiskFile &diskfile,
+                  const std::vector<char> &data,
+                  const u32 (&windowtable)[256],
+                  u64 blocksize,
+                  u64 startoffset,
+                  const OffsetFilter &filter,
+                  u64 distance,
+                  std::vector<char> &window)
+{
+  FileCheckSummer sliding(&diskfile, blocksize, windowtable);
+  FileCheckSummer stepping(&diskfile, blocksize, windowtable);
+  if (!sliding.Start(startoffset) || !stepping.Start(startoffset))
+  {
+    std::cerr << "could not start at offset " << startoffset << std::endl;
+    return false;
+  }
+
+  while (sliding.Offset() < data.size())
+  {
+    const u64 limit = sliding.Offset() + distance;
+
+    while (stepping.Offset() < limit && stepping.Offset() < data.size()
+           && !filter.MayContain(stepping.Checksum()))
+    {
+      if (!stepping.Step())
+      {
+        std::cerr << "could not step at offset " << stepping.Offset() << std::endl;
+        return false;
+      }
+    }
+
+    if (!sliding.StepWhileRuledOut(filter, limit))
+    {
+      std::cerr << "could not slide at offset " << sliding.Offset() << std::endl;
+      return false;
+    }
+
+    if (sliding.Offset() != stepping.Offset()
+        || sliding.Checksum() != stepping.Checksum()
+        || (sliding.Offset() < data.size()
+            && !CheckWindow(sliding, data, blocksize, window)))
+    {
+      std::cerr << "slide stopped at offset " << sliding.Offset()
+                << ", single steps at " << stepping.Offset() << std::endl
+                << "  filesize " << data.size()
+                << ", blocksize " << blocksize
+                << ", startoffset " << startoffset
+                << ", distance " << distance << std::endl;
+      return false;
+    }
+
+    if (sliding.Offset() < data.size() && filter.MayContain(sliding.Checksum()))
+    {
+      if (!sliding.Step() || !stepping.Step())
+      {
+        std::cerr << "could not step at offset " << sliding.Offset() << std::endl;
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 // Every byte is non zero, so that data left behind in the buffer cannot be
 // mistaken for the zeros beyond the end of the file
 static bool WriteTestFile(std::vector<char> &data, u64 filesize)
@@ -184,8 +284,30 @@ static bool TestFileSize(u64 blocksize, u64 filesize)
   // rest land the buffer at every offset either side of the block boundary
   const u64 jumpdistances[] = {0, 1, 2, 3, blocksize/2, blocksize-1, blocksize};
 
+  // Let through every window, none, and windows a few bytes apart and either
+  // side of a block apart
+  const u64 spacings[] = {0, 1, 3, blocksize-1, blocksize+1, 2*blocksize+3};
+
+  // Slides of a byte, and of distances either side of the buffered block
+  const u64 distances[] = {1, 2, blocksize-1, blocksize, blocksize+1, 3*blocksize+5};
+
   std::vector<char> window;
   bool ok = true;
+
+  OffsetFilter filter;
+  for (size_t s = 0; ok && s < sizeof(spacings)/sizeof(spacings[0]); s++)
+  {
+    ChooseOffsets(filter, data, blocksize, spacings[s], window);
+
+    for (u64 startoffset = 0; ok && startoffset <= filesize; startoffset++)
+    {
+      for (size_t d = 0; ok && d < sizeof(distances)/sizeof(distances[0]); d++)
+      {
+        ok = Slide(diskfile, data, windowtable, blocksize, startoffset,
+                   filter, distances[d], window);
+      }
+    }
+  }
 
   // Starting at the end of the file leaves nothing to scan
   for (u64 startoffset = 0; ok && startoffset <= filesize; startoffset++)
