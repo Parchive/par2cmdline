@@ -81,6 +81,11 @@ u32 CRCUpdateBlock(u32 crc, size_t length, const void *buffer)
   return crcupdateblock(crc, length, buffer);
 }
 
+bool CRCUpdateBlockAccelerated()
+{
+  return crcupdateblock != &CRCUpdateBlockScalar;
+}
+
 #ifdef PAR2_CRC_ARM
 bool CRCArmAvailable()
 {
