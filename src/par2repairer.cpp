@@ -1057,6 +1057,10 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
     size_t buffersize = (size_t)std::min((u64)1048576, filesize);
     std::unique_ptr<u8[]> buffer(new u8[buffersize]);
 
+    std::unique_ptr<StreamHasher> hasher = backends.streamhasher
+      ? backends.streamhasher(HasherConfig())
+      : std::unique_ptr<StreamHasher>(new ReferenceStreamHasher());
+
     // Start at the beginning of the file
     u64 offset = 0;
 
@@ -1136,8 +1140,8 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
       }
 
       // Compute the MD5 Hash of the packet
-      MD5Context context;
-      context.Update(&header.setid, sizeof(header)-offsetof(PACKET_HEADER, setid));
+      hasher->Reset();
+      hasher->Update(&header.setid, sizeof(header)-offsetof(PACKET_HEADER, setid));
 
       // How much more do I need to read to get the whole packet
       u64 current = offset+sizeof(PACKET_HEADER);
@@ -1149,7 +1153,7 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
         if (!diskfile->Read(current, buffer.get(), want))
           break;
 
-        context.Update(buffer.get(), want);
+        hasher->Update(buffer.get(), want);
 
         current += want;
       }
@@ -1163,7 +1167,7 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
 
       // Check the calculated packet hash against the value in the header
       MD5Hash hash;
-      context.Final(hash);
+      hasher->Final(hash.hash);
       if (hash != header.hash)
       {
         offset++;

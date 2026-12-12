@@ -1545,6 +1545,88 @@ int test18() {
   return failed;
 }
 
+// The packets of the PAR2 files are hashed by the stream hasher the application
+// supplies, and those it says do not check out are not used
+int test19() {
+  const char *const datafile = "libpar2_test19.data";
+  const char *const leftovers[] = {datafile, "libpar2_test19.par2",
+                                   "libpar2_test19.vol0+2.par2", "libpar2_test19.vol2+2.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    for (int i = 0; i < 20 * 4096; ++i)
+      data.put((char)(i * 7 + i / 256 + i / 4099));
+  }
+
+  // Counts the bytes it hashes, and breaks each hash when asked to
+  class CountingStreamHasher : public StreamHasher
+  {
+  public:
+    CountingStreamHasher(std::atomic<u64> *_bytes, bool _breaking)
+      : bytes(_bytes), breaking(_breaking) {}
+    void Reset(void) override { inner.Reset(); }
+    void Update(const void *data, size_t length) override { *bytes += length; inner.Update(data, length); }
+    void Final(void *out) override
+    {
+      inner.Final(out);
+      if (breaking)
+        ((u8*)out)[0] ^= 1;
+    }
+  private:
+    ReferenceStreamHasher inner;
+    std::atomic<u64> *bytes;
+    bool breaking;
+  };
+
+  int failed = 0;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(4);
+  creator.SetRecoveryFileScheme(scUniform, 2);
+
+  Result result = creator.Create("libpar2_test19");
+  if (result != eSuccess) {
+    std::cerr << "creating the set returned " << result << std::endl;
+    failed = 1;
+  }
+
+  for (int breaking = 0; breaking < 2 && !failed; ++breaking) {
+    std::atomic<u64> bytes(0);
+
+    Backends backends;
+    backends.streamhasher = [&bytes, breaking](const HasherConfig &) {
+      return std::unique_ptr<StreamHasher>(new CountingStreamHasher(&bytes, breaking != 0));
+    };
+
+    Par2Verifier verifier("", backends);
+    verifier.SetThreadCounts(2, 2);
+
+    Par2SetInfo info;
+    result = verifier.AddPar2File("libpar2_test19.par2");
+
+    if (bytes < 4 * 4096) {
+      std::cerr << "the stream hasher was given " << bytes << " bytes" << std::endl;
+      failed = 1;
+    } else if (!breaking && (result != eSuccess || !verifier.GetSetInfo(&info) || info.recoveryblockcount != 4)) {
+      std::cerr << "loading with the stream hasher returned " << result << std::endl;
+      failed = 1;
+    } else if (breaking && result == eSuccess) {
+      std::cerr << "packets whose hash does not check out were used" << std::endl;
+      failed = 1;
+    }
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -1616,6 +1698,10 @@ int main() {
   }
   if (test18()) {
     std::cerr << "FAILED: test18" << std::endl;
+    return 1;
+  }
+  if (test19()) {
+    std::cerr << "FAILED: test19" << std::endl;
     return 1;
   }
 

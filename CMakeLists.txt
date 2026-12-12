@@ -144,6 +144,7 @@ set(PAR2_PUBLIC_HEADERS
   include/par2/hasher.h
   include/par2/libpar2.h
   include/par2/processor.h
+  include/par2/streamhasher.h
   include/par2/types.h
 )
 
@@ -171,6 +172,7 @@ add_library(libpar2 STATIC
   src/taskpool.h
   src/reference_hasher.h
   src/reference_processor.h
+  src/reference_streamhasher.h
   src/progressmeter.h
   src/recoverypacket.cpp src/recoverypacket.h
   src/reedsolomon.cpp src/reedsolomon.h

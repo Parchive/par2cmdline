@@ -30,6 +30,7 @@
 #include <par2/types.h>
 #include <par2/processor.h>
 #include <par2/hasher.h>
+#include <par2/streamhasher.h>
 #include <par2/backends.h>
 
 namespace par2
