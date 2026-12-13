@@ -406,9 +406,9 @@ public:
   // and a second time for the extra files it was given when the repair needs
   // them: a file of the set is missing or has nothing found, or the recovery
   // blocks fall short. A Repair runs phConstructing, then phSolving when
-  // blocks are missing, then phProcessing, and then phVerifyingRepair unless it was asked not to read back what it wrote. A
-  // processor which works out its own coefficients leaves out phConstructing
-  // and phSolving.
+  // blocks are missing, then phProcessing, and then phVerifyingRepair unless
+  // it was asked not to read back what it wrote. A processor which works out
+  // its own coefficients leaves out phConstructing and phSolving.
   //
   // A Create runs phHashing, then phConstructing and phProcessing, and only
   // phHashing when it was asked for no recovery blocks at all. When the memory
