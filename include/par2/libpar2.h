@@ -186,7 +186,7 @@ typedef enum WarningCode
 // do is not reported at all.
 typedef enum Phase
 {
-  phLoading = 0,         // Reading the packets of one PAR2 file, once for each file
+  phLoading = 0,         // Reading the packets of PAR2 files
   phHashing = 1,         // Reading the source files a create was given
   phScanning = 2,        // Checking what is on disk against what the set records
   phConstructing = 3,    // Building the Reed Solomon matrix
@@ -388,6 +388,8 @@ public:
   //
   // Several files are read at once, so a Create's pairs interleave, and the
   // order they arrive in is not the order the set ends up recording them in.
+  // phLoading reports a PAR2 file only once it and every file listed before
+  // it have been read, so its OnFile and OnFileDone arrive together.
   //
   // phWriting reports each file the work wrote once it is written in full,
   // so its OnFile and OnFileDone arrive together, and it has no progress of
@@ -399,14 +401,14 @@ public:
   // application can name what it is waiting for and can tell a fresh run from
   // a count going backwards.
   //
-  // AddPar2File runs phLoading once for each PAR2 file it reads. A Verify runs
-  // phScanning, and a second time for the extra files it was given when the
-  // repair needs them: a file of the set is missing or has nothing found, or
-  // the recovery blocks fall short. A Repair runs phConstructing,
-  // then phSolving when blocks are missing, then phProcessing, and then
-  // phVerifyingRepair unless it was asked not to read back what it wrote. A
-  // processor which works out its own coefficients leaves out phConstructing
-  // and phSolving.
+  // AddPar2File runs phLoading for the PAR2 file it was given, then once for
+  // the volumes beside it, which are read together. A Verify runs phScanning,
+  // and a second time for the extra files it was given when the repair needs
+  // them: a file of the set is missing or has nothing found, or the recovery
+  // blocks fall short. A Repair runs phConstructing, then phSolving when
+  // blocks are missing, then phProcessing, and then phVerifyingRepair unless
+  // it was asked not to read back what it wrote. A processor which works out
+  // its own coefficients leaves out phConstructing and phSolving.
   //
   // A Create runs phHashing, then phConstructing and phProcessing, and only
   // phHashing when it was asked for no recovery blocks at all. When the memory
@@ -610,7 +612,8 @@ public:
 
   // Threads for the main processing and for hashing files in parallel, the -t
   // and -T options. Either left zero stays at the default. They are read by
-  // the next Verify, VerifyFile or Repair.
+  // the next AddPar2File, Verify, VerifyFile or Repair. AddPar2File reads that
+  // many of the volumes at once.
   void SetThreadCounts(const u32 nthreads, const u32 filethreads);
 
   // Check the files described by the set against the data on disk. Returns
