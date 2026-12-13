@@ -26,6 +26,7 @@
 #include <par2/libpar2.h>
 
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <atomic>
 #include <fstream>
@@ -2625,6 +2626,38 @@ int main()
       Check(failed.exists && failed.filesize == 30000,
             "OnFileDone says the file it could not hash is there, and its size");
       Check(!failed.scanned && !failed.complete, "but that it was not read to the end");
+    }
+
+    // The packets of a set are hashed by the application's MD5 stream
+    {
+      struct ZeroMD5 : par2::MD5Stream
+      {
+        explicit ZeroMD5(std::atomic<size_t> &bytes) : bytes(bytes) {}
+        void Reset(void) override {}
+        void Update(const void *, size_t length) override { bytes += length; }
+        void Final(void *out) override { std::memset(out, 0, 16); }
+        std::atomic<size_t> &bytes;
+      };
+
+      std::atomic<size_t> bytes(0);
+      par2::Backends backends;
+      backends.md5stream = [&bytes]()
+      {
+        return std::unique_ptr<par2::MD5Stream>(new ZeroMD5(bytes));
+      };
+
+      par2::Par2Creator zeroed("baddir/", backends);
+      zeroed.SetSourceFiles({bad});
+      zeroed.SetBlockSize(BLOCKSIZE);
+      zeroed.SetRecoveryBlockCount(RECOVERYBLOCKS);
+
+      Check(par2::eSuccess == zeroed.Create("baddir/zeroed.par2"), "a create with the application's MD5 stream");
+      Check(bytes > 0, "the application's MD5 stream was given the packets");
+
+      par2::Par2Verifier checked("baddir/");
+      Check(par2::eSuccess != checked.AddPar2File("baddir/zeroed.par2"),
+            "and packets it hashed wrongly do not check out");
+      RemoveSet("baddir/zeroed");
     }
 
     // A source file outside the basepath cannot be named relative to it

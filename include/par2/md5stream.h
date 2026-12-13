@@ -26,8 +26,9 @@ namespace par2
 {
 
 // Takes the MD5 of a stream of bytes of any length, given in parts. The library
-// takes every MD5 it needs through one, apart from those of the blocks a Hasher
-// is given.
+// takes every MD5 it needs through one, apart from those a Hasher takes: the
+// packets it reads and writes, the 16k and full hashes of files it scans, and
+// the windows of a file it searches for blocks.
 //
 //   Reset
 //   Update, any number of times
