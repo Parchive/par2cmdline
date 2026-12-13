@@ -3731,17 +3731,7 @@ void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
   // The blocks of a file are only checked where they are expected to be when
   // there are verification packets to check them against and more than one
   // thread to do it with, so otherwise nothing would ever be read into them
-  if (!blockverifiable || totalthreads < 2)
-  {
-    scanbuffers.Reset(0, 0);
-    return;
-  }
-
-  // Every file being read shares these threads to check its blocks with
-  if (!blockpool)
-    blockpool.reset(new TaskPool(totalthreads));
-
-  if (blockpool->ThreadCount() < 2)
+  if (!blockverifiable || 0 == CheckingPool())
   {
     scanbuffers.Reset(0, 0);
     return;
@@ -3759,6 +3749,18 @@ void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
   const u32 blocksperbatch = (u32)std::min<size_t>((size_t)workers * SCAN_BATCH_PER_THREAD, affordable);
 
   scanbuffers.Reset(2 * readers, (size_t)blocksperbatch * (size_t)blocksize);
+}
+
+// Every file being read shares these threads to check its blocks with
+TaskPool* Par2Repairer::CheckingPool(void)
+{
+  if (totalthreads < 2)
+    return 0;
+
+  if (!blockpool)
+    blockpool.reset(new TaskPool(totalthreads));
+
+  return blockpool->ThreadCount() >= 2 ? blockpool.get() : 0;
 }
 
 // Allocate memory buffers for reading and writing data to disk.

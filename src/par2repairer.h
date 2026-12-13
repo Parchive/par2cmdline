@@ -312,6 +312,10 @@ protected:
   // no file will have its blocks checked where they are expected to be
   void ResetScanBuffers(const size_t filecount, const u64 filesize = 0);
 
+  // The pool that checks blocks, made on first use, or null when there are
+  // fewer than two threads to run it with
+  TaskPool* CheckingPool(void);
+
   // The number of files to read at once, which is what limits how many are
   // open at a time rather than how much of the work they get
   u32                                 FileThreads(size_t filecount) const
