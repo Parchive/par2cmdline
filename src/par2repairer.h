@@ -155,6 +155,34 @@ protected:
     std::unique_ptr<UnicodeFilenamePacket> unicodename;
   };
 
+  // A packet found by its magic and length, and what checking its hash found
+  struct FoundPacket
+  {
+    enum State {unchecked, invalid, valid};
+
+    u64           offset = 0;
+    PACKET_HEADER header;
+    State         state = unchecked;
+  };
+
+  // Finds, checks and loads the packets of an opened PAR2 file, reading through
+  // buffer
+  struct PacketReader
+  {
+    DiskFile *diskfile;
+    u64       filesize;
+    u8       *buffer;
+    size_t    buffersize;
+
+    // Find the next packet at or after offset whose header has the magic and a
+    // usable length, false when there is none
+    bool Find(u64 &offset, PACKET_HEADER &header) const;
+    // Check a found packet's hash with md5
+    void Check(FoundPacket &found, MD5Stream &md5) const;
+    // Load a checked packet, false if it is not of a type the set uses
+    bool Load(const FoundPacket &found, LoadedPacket &packet) const;
+  };
+
   // What reading one PAR2 file found, before it is added to the set
   struct PacketFile
   {
