@@ -57,11 +57,6 @@ namespace par2
 // alone. Only a caller which set it reaches EndFile, so nothing may be left
 // until then, and CollectBlocks never follows CheckBlocks.
 //
-// A hasher may also take the MD5 of streams: bytes of any length, such as the
-// packets of a PAR2 file, through StartStream, UpdateStream and EndStream. A
-// stream needs no Init, and an instance is used for blocks or for streams,
-// never both. Where HashesStreams is false the library hashes streams itself.
-//
 // One instance takes one file at a time, and Init may start another when that
 // one is done. It is used by one thread at a time, but not always the same
 // one: a caller may pass it between the threads checking a file, so nothing
@@ -106,18 +101,6 @@ public:
   // a hasher asked for it, or a file no larger than 16k. Only a caller whose
   // submissions advanced the hashes of the file reaches this.
   virtual void EndFile(void *hashfull, void *hash16k) = 0;
-
-  // Whether this hasher hashes streams. Only then are the stream methods called.
-  virtual bool HashesStreams(void) const {return false;}
-
-  // Start the MD5 of a new stream
-  virtual void StartStream(void) {}
-
-  // Add the next length bytes at data to the stream
-  virtual void UpdateStream(const void *data, size_t length) {}
-
-  // Write the 16 bytes of the MD5 of the stream to out
-  virtual void EndStream(void *out) {}
 };
 
 } // namespace par2

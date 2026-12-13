@@ -1721,9 +1721,30 @@ int test20() {
   return failed;
 }
 
-// The packets of the PAR2 files are hashed by the hasher the application
-// supplies where it hashes streams, and those it says do not check out are not
-// used. One which does not hash streams leaves them to the library.
+// Counts the bytes of the streams it hashes, and breaks each hash when asked to
+class CountingMD5Stream : public ReferenceMD5Stream
+{
+public:
+  CountingMD5Stream(std::atomic<u64> *_bytes, bool _corrupt) : bytes(_bytes), corrupt(_corrupt) {}
+  void Update(const void *data, size_t length) override
+  {
+    *bytes += length;
+    ReferenceMD5Stream::Update(data, length);
+  }
+  void Final(void *out) override
+  {
+    ReferenceMD5Stream::Final(out);
+    if (corrupt)
+      ((u8*)out)[0] ^= 1;
+  }
+private:
+  std::atomic<u64> *bytes;
+  bool corrupt;
+};
+
+// The packets of the PAR2 files are hashed by the MD5 stream the application
+// supplies, and those it says do not check out are not used. A factory which
+// returns none leaves them to the library.
 int test21() {
   const char *const datafile = "libpar2_test21.data";
   const char *const leftovers[] = {datafile, "libpar2_test21.par2",
@@ -1737,29 +1758,6 @@ int test21() {
     for (int i = 0; i < 20 * 4096; ++i)
       data.put((char)(i * 7 + i / 256 + i / 4099));
   }
-
-  // Counts the bytes of the streams it hashes, and breaks each hash when asked
-  // to. Hashes no streams at all when told not to.
-  class StreamCountingHasher : public ReferenceHasher
-  {
-  public:
-    StreamCountingHasher(std::atomic<u64> *_bytes, int _mode) : bytes(_bytes), mode(_mode) {}
-    bool HashesStreams(void) const override { return mode != 2; }
-    void UpdateStream(const void *data, size_t length) override
-    {
-      *bytes += length;
-      ReferenceHasher::UpdateStream(data, length);
-    }
-    void EndStream(void *out) override
-    {
-      ReferenceHasher::EndStream(out);
-      if (mode == 1)
-        ((u8*)out)[0] ^= 1;
-    }
-  private:
-    std::atomic<u64> *bytes;
-    int mode;
-  };
 
   int failed = 0;
 
@@ -1775,13 +1773,19 @@ int test21() {
     failed = 1;
   }
 
-  // Hashing streams, breaking each hash, and hashing no streams
-  for (int mode = 0; mode < 3 && !failed; ++mode) {
+  enum Stream { counting, corrupting, none };
+
+  for (Stream stream : {counting, corrupting, none}) {
+    if (failed)
+      break;
+
     std::atomic<u64> bytes(0);
 
     Backends backends;
-    backends.hasher = [&bytes, mode](const HasherConfig &) {
-      return std::unique_ptr<Hasher>(new StreamCountingHasher(&bytes, mode));
+    backends.md5stream = [&bytes, stream]() {
+      return stream == none
+        ? std::unique_ptr<MD5Stream>()
+        : std::unique_ptr<MD5Stream>(new CountingMD5Stream(&bytes, stream == corrupting));
     };
 
     Par2Verifier verifier("", backends);
@@ -1791,16 +1795,13 @@ int test21() {
     result = verifier.AddPar2File("libpar2_test21.par2");
     const bool loaded = result == eSuccess && verifier.GetSetInfo(&info) && info.recoveryblockcount == 4;
 
-    if (mode != 2 && bytes < 4 * 4096) {
-      std::cerr << "the hasher was given " << bytes << " bytes of streams" << std::endl;
+    if (stream != none && bytes < 4 * 4096) {
+      std::cerr << "the MD5 stream was given " << bytes << " bytes" << std::endl;
       failed = 1;
-    } else if (mode == 2 && bytes != 0) {
-      std::cerr << "a hasher which hashes no streams was given some" << std::endl;
+    } else if (stream != corrupting && !loaded) {
+      std::cerr << "loading with MD5 stream " << stream << " returned " << result << std::endl;
       failed = 1;
-    } else if (mode != 1 && !loaded) {
-      std::cerr << "loading with hasher mode " << mode << " returned " << result << std::endl;
-      failed = 1;
-    } else if (mode == 1 && result == eSuccess) {
+    } else if (stream == corrupting && (loaded || info.recoveryblockcount != 0)) {
       std::cerr << "packets whose hash does not check out were used" << std::endl;
       failed = 1;
     }

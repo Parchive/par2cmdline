@@ -115,29 +115,6 @@ public:
     memcpy(hash16k, first16k.hash, 16);
   }
 
-  bool HashesStreams(void) const
-  {
-    return true;
-  }
-
-  void StartStream(void)
-  {
-    stream.Reset();
-  }
-
-  void UpdateStream(const void *data, size_t length)
-  {
-    stream.Update(data, length);
-  }
-
-  void EndStream(void *out)
-  {
-    MD5Hash hash;
-    stream.Final(hash);
-
-    memcpy(out, hash.hash, 16);
-  }
-
 private:
   void BlockHash(const u8 *at, u8 *out)
   {
@@ -174,7 +151,6 @@ private:
   u64               fileoffset;
   FileHasher        filehasher;
   std::vector<u8>   results;
-  MD5Context        stream;
 };
 
 } // namespace par2
