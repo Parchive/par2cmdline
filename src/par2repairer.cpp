@@ -342,12 +342,7 @@ bool Par2Repairer::ExtraFilesNeeded(void) const
     if (0 == sourcefile || 0 != sourcefile->GetCompleteFile())
       continue;
 
-    std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
-    u32 blocknumber = 0;
-    while (blocknumber < sourcefile->BlockCount() && !sb->IsSet())
-      ++blocknumber, ++sb;
-
-    if (blocknumber == sourcefile->BlockCount())
+    if (0 == sourcefile->BlocksFound())
       return true;
   }
 
@@ -3126,15 +3121,7 @@ void Par2Repairer::UpdateVerificationResults(void)
       }
       else
       {
-        // Count the number of blocks that have been found
-        std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
-        for (u32 blocknumber=0; blocknumber<sourcefile->BlockCount(); ++blocknumber, ++sb)
-        {
-          DataBlock &datablock = *sb;
-
-          if (datablock.IsSet())
-            availableblockcount++;
-        }
+        availableblockcount += sourcefile->BlocksFound();
 
         // Does the target file exist
         if (sourcefile->GetTargetExists())

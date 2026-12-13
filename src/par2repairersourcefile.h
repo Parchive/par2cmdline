@@ -100,6 +100,9 @@ public:
   // Get the first source DataBlock for the file
   std::vector<DataBlock>::iterator SourceBlocks(void) const {return sourceblocks;}
 
+  // The number of the file's source blocks that have been found
+  u32 BlocksFound(void) const;
+
   // Get the first target DataBlock for the file
   std::vector<DataBlock>::iterator TargetBlocks(void) const {return targetblocks;}
 
