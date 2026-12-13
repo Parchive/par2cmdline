@@ -1498,7 +1498,35 @@ int test18() {
   } else if (check(3, eRepairPossible, false) != 5) {
     std::cerr << "the extra file was not searched with too few recovery blocks" << std::endl;
   } else {
-    failed = 0;
+    damage(1);
+    Par2Verifier verifier("");
+    Par2VerifyResult verified;
+    if (eSuccess != (result = verifier.AddPar2File(dir + PATHSEP "file.par2"))
+        || eRepairPossible != (result = verifier.Verify(std::vector<std::string>(1, extra)))
+        || !verifier.GetVerifyResult(&verified)) {
+      std::cerr << "verifying with one bad block returned " << result << std::endl;
+    } else if (!verified.extrafilesskipped) {
+      std::cerr << "the extra file was searched for one bad block" << std::endl;
+    } else if (eRepairPossible != (result = verifier.VerifyFile(datafile))
+        || !verifier.GetVerifyResult(&verified)) {
+      std::cerr << "verifying the file again returned " << result << std::endl;
+    } else if (verified.extrafilesskipped) {
+      std::cerr << "a VerifyFile after the Verify still reports the extra files skipped" << std::endl;
+    } else {
+      std::vector<std::string> unscannable;
+      unscannable.push_back(datafile);
+      unscannable.push_back(dir + PATHSEP "missing.data");
+      Par2Verifier again("");
+      if (eSuccess != (result = again.AddPar2File(dir + PATHSEP "file.par2"))
+          || eRepairPossible != (result = again.Verify(unscannable))
+          || !again.GetVerifyResult(&verified)) {
+        std::cerr << "verifying with the set's own file as extra returned " << result << std::endl;
+      } else if (verified.extrafilesskipped) {
+        std::cerr << "the set's own file and a missing file were reported as extra files skipped" << std::endl;
+      } else {
+        failed = 0;
+      }
+    }
   }
 
   for (const std::string &leftover : leftovers)

@@ -214,6 +214,7 @@ void Par2Repairer::DiscardScannedFile(DiskFile *diskfile)
 Result Par2Repairer::ScanFile(const std::string &filename, const std::string &basepath)
 {
   ClearLastError();
+  extrafilesskipped = false;
 
   if (0 == mainpacket)
   {
@@ -397,7 +398,12 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
   // Searching an extra file reads all of it, so it is left out unless needed
   if (incomplete && !ExtraFilesNeeded())
     extrafilesskipped = std::any_of(extrafiles.begin(), extrafiles.end(),
-                                    [](const std::string &name) {return !IsPar2Filename(name);});
+                                    [this](const std::string &name) {
+                                      if (IsPar2Filename(name))
+                                        return false;
+                                      const std::string pathname = DiskFile::GetCanonicalPathname(name);
+                                      return 0 == diskFileMap.Find(pathname) && DiskFile::FileExists(pathname);
+                                    });
   else if (incomplete)
   {
     // Scan any extra files specified on the command line

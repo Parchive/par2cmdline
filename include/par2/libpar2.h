@@ -302,8 +302,8 @@ struct Par2VerifyResult
   u32 availableblockcount{};    // Data blocks found
   u32 missingblockcount{};      // Data blocks that would have to be rebuilt
   u32 recoveryblockcount{};     // Recovery blocks available to rebuild them
-  bool extrafilesskipped{};     // Extra files given were not searched, as the
-                                // repair did not need them
+  bool extrafilesskipped{};     // Extra files that exist, other than PAR2 files
+                                // and the set's own files, were not searched
 };
 
 
