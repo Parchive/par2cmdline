@@ -1508,6 +1508,72 @@ int test18() {
   return failed;
 }
 
+// Extra files are searched for a missing file even when one of its blocks is
+// found in another file of the set
+int test19() {
+  const std::string dir = "runlibpar2_test19";
+  const std::string first = dir + PATHSEP "first.data";
+  const std::string second = dir + PATHSEP "second.data";
+  const std::string renamed = dir + PATHSEP "renamed.bin";
+  const std::string leftovers[] = {first, second, renamed, dir + PATHSEP "set.par2",
+                                   dir + PATHSEP "set.vol0+1.par2", dir + PATHSEP "set.vol1+2.par2"};
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  std::string firstcontent, secondcontent;
+  for (int i = 0; i < 8192; ++i)
+    firstcontent.push_back((char)(i * 7 + i / 256));
+  for (int i = 0; i < 12288; ++i)
+    secondcontent.push_back((char)(i * 11 + i / 256 + 1));
+
+  DiskFile directories(0);
+  directories.CreateParentDirectory(first);
+  auto write = [](const std::string &name, const std::string &content) {
+    std::ofstream data(name.c_str(), std::ofstream::out | std::ofstream::binary);
+    data << content;
+  };
+  write(first, firstcontent);
+  write(second, secondcontent);
+
+  int failed = 1;
+
+  Par2Creator creator("");
+  std::vector<std::string> sources;
+  sources.push_back(first);
+  sources.push_back(second);
+  creator.SetSourceFiles(sources);
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(3);
+
+  Result result = creator.Create(dir + PATHSEP "set");
+  if (result != eSuccess) {
+    std::cerr << "creating the set returned " << result << std::endl;
+  } else {
+    // The first file's first block holds the second file's middle block
+    write(first, secondcontent.substr(4096, 4096) + firstcontent.substr(4096));
+    rename(second.c_str(), renamed.c_str());
+
+    Par2Verifier verifier("");
+    Par2VerifyResult verified;
+    if (eSuccess != (result = verifier.AddPar2File(dir + PATHSEP "set.par2"))
+        || eRepairPossible != (result = verifier.Verify(std::vector<std::string>(1, renamed)))
+        || !verifier.GetVerifyResult(&verified)) {
+      std::cerr << "verifying the renamed file returned " << result << std::endl;
+    } else if (verified.extrafilesskipped || 1 != verified.renamedfilecount) {
+      std::cerr << "the renamed file was not found among the extra files" << std::endl;
+    } else {
+      failed = 0;
+    }
+  }
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+  RemoveTestDirectory(dir);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -1579,6 +1645,10 @@ int main() {
   }
   if (test18()) {
     std::cerr << "FAILED: test18" << std::endl;
+    return 1;
+  }
+  if (test19()) {
+    std::cerr << "FAILED: test19" << std::endl;
     return 1;
   }
 

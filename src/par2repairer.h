@@ -198,7 +198,8 @@ protected:
   // What the files scanned so far add up to, as a verify of the set says it
   Result ScanOutcome(void);
 
-  // Whether a file of the set has nothing on disk, or the recovery blocks fall short
+  // Whether a file of the set is missing or has nothing found, or the recovery
+  // blocks fall short
   bool ExtraFilesNeeded(void) const;
 
   // Attempt to match the data in the DiskFile with the source file, reporting

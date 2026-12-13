@@ -335,14 +335,15 @@ bool Par2Repairer::ExtraFilesNeeded(void) const
   if (recoverypacketmap.size() < missingblockcount)
     return true;
 
-  // A file with nothing found may be among the extra files under another name
+  // A file missing under its own name or with nothing found may be among the
+  // extra files under another name
   for (u32 filenumber = 0; filenumber < mainpacket->RecoverableFileCount(); ++filenumber)
   {
     const Par2RepairerSourceFile *sourcefile = sourcefiles[filenumber];
     if (0 == sourcefile || 0 != sourcefile->GetCompleteFile())
       continue;
 
-    if (0 == sourcefile->BlocksFound())
+    if (!sourcefile->GetTargetExists() || 0 == sourcefile->BlocksFound())
       return true;
   }
 
