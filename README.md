@@ -381,9 +381,9 @@ A verifier can also:
  * be stopped from another thread with `Cancel`
 
 An application can supply its own implementations of the Reed-Solomon
-computation and of the block hashing, through the `Processor` and `Hasher`
-interfaces in *processor.h* and *hasher.h*, by passing a `Backends` to the
-handle.
+computation, of the block hashing and of every other MD5 the library takes,
+through the `Processor`, `Hasher` and `MD5Stream` interfaces in *processor.h*,
+*hasher.h* and *md5stream.h*, by passing a `Backends` to the handle.
 
 To run the command line itself with those implementations in place of the ones
 built in, link `par2::cli` and call `par2::run`:
