@@ -26,6 +26,7 @@
 
 #include <par2/processor.h>
 #include <par2/hasher.h>
+#include <par2/md5stream.h>
 #include <par2/types.h>
 
 namespace par2
@@ -54,6 +55,7 @@ struct Backends
 {
   std::function<std::unique_ptr<Processor>(const ProcessorConfig &)> processor;
   std::function<std::unique_ptr<Hasher>(const HasherConfig &)>       hasher;
+  std::function<std::unique_ptr<MD5Stream>(void)>                    md5stream;
 };
 
 } // namespace par2

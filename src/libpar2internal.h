@@ -295,6 +295,7 @@ typedef enum
 #include "galois.h"
 #include "crc.h"
 #include "md5.h"
+#include "reference_md5stream.h"
 #include "par2fileformat.h"
 #include "reedsolomon.h"
 #include "reference_processor.h"
