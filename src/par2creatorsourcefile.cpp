@@ -159,9 +159,9 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
     u32 blocknumber = 0;
     u64 need = blocksize;
 
-    MD5Context filecontext;
-    MD5Context blockcontext;
-    u32        blockcrc = 0;
+    FileHasher                 filehasher(backends);
+    std::unique_ptr<MD5Stream> blockmd5 = NewMD5Stream(backends);
+    u32                        blockcrc = 0;
 
     // Whilst we have not reached the end of the file
     while (offset < filesize)
@@ -184,27 +184,7 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
         return false;
       }
 
-      // If the new data passes the 16k boundary, compute the 16k hash for the file
-      if (offset < 16384 && offset + want >= 16384)
-      {
-        filecontext.Update(buffer, (size_t)(16384-offset));
-
-        MD5Context temp = filecontext;
-        MD5Hash hash;
-        temp.Final(hash);
-
-        // Store the 16k hash in the file description packet
-        descriptionpacket->Hash16k(hash);
-
-        if (offset + want > 16384)
-        {
-          filecontext.Update(&buffer[16384-offset], (size_t)(offset+want)-16384);
-        }
-      }
-      else
-      {
-        filecontext.Update(buffer, want);
-      }
+      filehasher.Update(offset, buffer, want);
 
       // Get ready to update block hashes and crcs
       u32 used = 0;
@@ -216,7 +196,7 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
         u32 use = (u32)std::min(need, (u64)(want-used));
 
         blockcrc = ~0 ^ CRCUpdateBlock(~0 ^ blockcrc, use, &buffer[used]);
-        blockcontext.Update(&buffer[used], use);
+        blockmd5->Update(&buffer[used], use);
 
         used += use;
         need -= use;
@@ -224,8 +204,7 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
         // Have we finished the current block
         if (need == 0)
         {
-          MD5Hash blockhash;
-          blockcontext.Final(blockhash);
+          MD5Hash blockhash = FinalMD5(*blockmd5);
 
           // Store the block hash and block crc in the file verification packet.
           verificationpacket->SetBlockHashAndCRC(blocknumber, blockhash, blockcrc);
@@ -237,7 +216,7 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
           {
             need = blocksize;
 
-            blockcontext.Reset();
+            blockmd5->Reset();
             blockcrc = 0;
           }
         }
@@ -252,10 +231,9 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
     if (need > 0)
     {
       blockcrc = ~0 ^ CRCUpdateBlock(~0 ^ blockcrc, (size_t)need);
-      blockcontext.Update((size_t)need);
+      UpdateZeros(*blockmd5, (size_t)need);
 
-      MD5Hash blockhash;
-      blockcontext.Final(blockhash);
+      MD5Hash blockhash = FinalMD5(*blockmd5);
 
       // Store the block hash and block crc in the file verification packet.
       verificationpacket->SetBlockHashAndCRC(blocknumber, blockhash, blockcrc);
@@ -263,24 +241,18 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
       blocknumber++;
     }
 
-    // Finish computing the file hash.
-    MD5Hash filehash;
-    filecontext.Final(filehash);
+    // Store the file hashes in the file description packet.
+    MD5Hash hashfull;
+    MD5Hash hash16k;
+    filehasher.GetHashes(filesize, hashfull, hash16k);
 
-    // Store the file hash in the file description packet.
-    descriptionpacket->HashFull(filehash);
-
-    // Did we compute the 16k hash.
-    if (offset < 16384)
-    {
-      // Store the 16k hash in the file description packet.
-      descriptionpacket->Hash16k(filehash);
-    }
+    descriptionpacket->HashFull(hashfull);
+    descriptionpacket->Hash16k(hash16k);
 
     delete [] buffer;
 
     // Compute the fileid and store it in the verification packet.
-    descriptionpacket->ComputeFileId(*NewMD5Stream(backends));
+    descriptionpacket->ComputeFileId(*blockmd5);
     verificationpacket->FileId(descriptionpacket->FileId());
     if (unicodefilenamepacket)
       unicodefilenamepacket->FileId(descriptionpacket->FileId());
