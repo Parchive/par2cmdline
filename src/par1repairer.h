@@ -27,7 +27,7 @@ namespace par2
 class Par1Repairer
 {
 public:
-  Par1Repairer(std::ostream &sout, std::ostream &serr, const NoiseLevel noiselevel, Par2Observer *observer);
+  Par1Repairer(std::ostream &sout, std::ostream &serr, const NoiseLevel noiselevel, Par2Observer *observer, const Backends &backends);
   ~Par1Repairer(void);
 
   Result Process(const size_t memorylimit,
@@ -103,6 +103,7 @@ protected:
   std::ostream &serr; // stream for errors (for commandline, this is cerr)
   const NoiseLevel   noiselevel;              // How noisy we should be
   Par2Observer      *observer;                // Told of progress and of what goes wrong
+  const Backends     backends;                // The implementations the application supplied
   ErrorLog           errorlog;                // Offers what goes wrong to the observer
 
   std::string               searchpath;              // Where to find files on disk
@@ -151,7 +152,8 @@ Result par1repair(std::ostream &sout,
                   const std::vector<std::string> &extrafiles,
                   const bool dorepair,
                   const bool purgefiles,
-                  Par2Observer *observer);
+                  Par2Observer *observer,
+                  const Backends &backends);
 
 } // namespace par2
 

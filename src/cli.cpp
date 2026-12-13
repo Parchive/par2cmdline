@@ -928,7 +928,8 @@ try
                                   commandline.GetExtraFiles(),
                                   commandline.GetOperation() == CommandLine::opRepair,
                                   commandline.GetPurgeFiles(),
-                                  &printer);
+                                  &printer,
+                                  backends);
               printer.Finish();
               break;
             case CommandLine::verPar2:

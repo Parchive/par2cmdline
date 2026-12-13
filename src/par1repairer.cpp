@@ -34,11 +34,12 @@ static char THIS_FILE[]=__FILE__;
 static u32 smartpar11 = 0x03000101;
 
 
-Par1Repairer::Par1Repairer(std::ostream &sout, std::ostream &serr, const NoiseLevel noiselevel, Par2Observer *observer)
+Par1Repairer::Par1Repairer(std::ostream &sout, std::ostream &serr, const NoiseLevel noiselevel, Par2Observer *observer, const Backends &backends)
 : sout(sout)
 , serr(serr)
 , noiselevel(noiselevel)
 , observer(observer)
+, backends(backends)
 , errorlog()
 , searchpath()
 , diskfilemap()
@@ -335,7 +336,7 @@ bool Par1Repairer::LoadRecoveryFile(std::string filename)
       ignore16kfilehash = (fileheader.programversion == smartpar11);
 
       // Prepare to carry out MD5 Hash check of the Control Hash
-      MD5Context context;
+      std::unique_ptr<MD5Stream> md5 = NewMD5Stream(backends);
       u64 offset = offsetof(PAR1FILEHEADER, sethash);
 
       // Process until the end of the file is reached
@@ -346,7 +347,7 @@ bool Par1Repairer::LoadRecoveryFile(std::string filename)
         if (!diskfile->Read(offset, buffer, want))
           break;
 
-        context.Update(buffer, want);
+        md5->Update(buffer, want);
 
         offset += want;
       }
@@ -356,8 +357,7 @@ bool Par1Repairer::LoadRecoveryFile(std::string filename)
         break;
 
       // Compute the hash value
-      MD5Hash hash;
-      context.Final(hash);
+      MD5Hash hash = FinalMD5(*md5);
 
       // Is it correct?
       if (hash != fileheader.controlhash)
@@ -774,11 +774,9 @@ bool Par1Repairer::VerifyDataFile(DiskFile *diskfile, Par1RepairerSourceFile *so
     }
 
     // Compute the MD5 hash of the first 16k
-    MD5Context contextfull;
-    contextfull.Update(buffer, want);
-    MD5Context context16k = contextfull;
-    MD5Hash hash16k;
-    context16k.Final(hash16k);
+    std::unique_ptr<MD5Stream> md5full = NewMD5Stream(backends);
+    md5full->Update(buffer, want);
+    MD5Hash hash16k = MD5Of(*NewMD5Stream(backends), buffer, want);
 
     if (!ignore16kfilehash)
     {
@@ -809,7 +807,7 @@ bool Par1Repairer::VerifyDataFile(DiskFile *diskfile, Par1RepairerSourceFile *so
             return false;
           }
 
-          contextfull.Update(buffer, want);
+          md5full->Update(buffer, want);
 
           offset += want;
 
@@ -818,8 +816,7 @@ bool Par1Repairer::VerifyDataFile(DiskFile *diskfile, Par1RepairerSourceFile *so
         }
       }
 
-      MD5Hash hashfull;
-      contextfull.Final(hashfull);
+      MD5Hash hashfull = FinalMD5(*md5full);
 
       // Search for the first file that has the correct full hash
       while (sourceiterator != sourcefiles.end() &&
@@ -1499,10 +1496,11 @@ Result par1repair(std::ostream &sout,
 		  const bool purgefiles,
 		  // skipdata is not used by Par1
 		  // skipleaway is not used by Par1
-		  Par2Observer *observer
+		  Par2Observer *observer,
+		  const Backends &backends
 		  )
 {
-  Par1Repairer repairer(sout, serr, noiselevel, observer);
+  Par1Repairer repairer(sout, serr, noiselevel, observer, backends);
   Result result = repairer.Process(MemoryLimit(memorylimit),
 				   nthreads,
 				   parfilename,
