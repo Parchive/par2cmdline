@@ -158,7 +158,7 @@ protected:
   // A packet found by its magic and length, and what checking its hash found
   struct FoundPacket
   {
-    enum State {unchecked, invalid, valid};
+    enum State {unchecked, cancelled, invalid, valid};
 
     u64           offset = 0;
     PACKET_HEADER header;
@@ -177,8 +177,9 @@ protected:
     // Find the next packet at or after offset whose header has the magic and a
     // usable length, false when there is none
     bool Find(u64 &offset, PACKET_HEADER &header) const;
-    // Check a found packet's hash with md5
-    void Check(FoundPacket &found, MD5Stream &md5) const;
+    // Check a found packet's hash with md5, from data when it holds the whole
+    // packet
+    void Check(FoundPacket &found, const u8 *data, MD5Stream &md5) const;
     // Load a checked packet, false if it is not of a type the set uses
     bool Load(const FoundPacket &found, LoadedPacket &packet) const;
   };
@@ -204,9 +205,11 @@ protected:
   bool PacketFileAlreadyLoaded(const std::string &filename, bool reread);
   // Open a PAR2 file to be read, false if it cannot be
   bool OpenPacketFile(PacketFile &file);
-  // Read the packets of an opened PAR2 file and close it. Safe to run on
-  // several files at once.
-  void ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress);
+  // Read the packets of an opened PAR2 file and close it, checking their hashes
+  // on pool when there is one with no more than budget bytes of the file in
+  // memory at once. Safe to run on several files at once.
+  void ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress, TaskPool *pool,
+                      size_t budget);
   // Add what was read from a PAR2 file to the set
   void AddPacketFile(PacketFile &file);
   // Add a packet to the set, taking ownership of it, false if it is not used
@@ -340,8 +343,8 @@ protected:
   // no file will have its blocks checked where they are expected to be
   void ResetScanBuffers(const size_t filecount, const u64 filesize = 0);
 
-  // The pool that checks blocks, made on first use, or null when there are
-  // fewer than two threads to run it with
+  // The pool that checks blocks and packets, made on first use, or null when
+  // there are fewer than two threads to run it with
   TaskPool* CheckingPool(void);
 
   // The number of files to read at once, which is what limits how many are
