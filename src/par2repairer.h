@@ -198,6 +198,10 @@ protected:
   // What the files scanned so far add up to, as a verify of the set says it
   Result ScanOutcome(void);
 
+  // Whether a file of the set is missing or has nothing found, or the recovery
+  // blocks fall short
+  bool ExtraFilesNeeded(void) const;
+
   // Attempt to match the data in the DiskFile with the source file, reporting
   // the file to the observer for as long as the match takes
   bool VerifyDataFile(DiskFile *diskfile, Par2RepairerSourceFile *sourcefile, const std::string &basepath, ProgressMeter<u64> &progress, const bool renameonly = false);
@@ -316,6 +320,7 @@ protected:
   bool                      skipdata;                // Should we skip data whilst scanning
   u64                       skipleaway;              // The leaway +/- we should allow whilst scanning
   bool                      fullhash;                // Should the whole of each file be hashed too
+  bool                      extrafilesskipped;       // Whether the last verify left extra files unsearched
   bool                      anyvouched;              // Whether any blocks were vouched present through SetKnownBlocks
   bool                      inplacewritten;          // Whether a repair has started writing into files repaired in place
 

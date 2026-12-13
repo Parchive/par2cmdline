@@ -89,6 +89,7 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , rs()
 {
   fullhash = false;
+  extrafilesskipped = false;
   skipdata = false;
   skipleaway = 0;
   inplacewritten = false;
@@ -214,6 +215,7 @@ void Par2Repairer::DiscardScannedFile(DiskFile *diskfile)
 Result Par2Repairer::ScanFile(const std::string &filename, const std::string &basepath)
 {
   ClearLastError();
+  extrafilesskipped = false;
 
   if (0 == mainpacket)
   {
@@ -330,6 +332,26 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
   return ScanOutcome();
 }
 
+bool Par2Repairer::ExtraFilesNeeded(void) const
+{
+  if (recoverypacketmap.size() < missingblockcount)
+    return true;
+
+  // A file missing under its own name or with nothing found may be among the
+  // extra files under another name
+  for (u32 filenumber = 0; filenumber < mainpacket->RecoverableFileCount(); ++filenumber)
+  {
+    const Par2RepairerSourceFile *sourcefile = sourcefiles[filenumber];
+    if (0 == sourcefile || 0 != sourcefile->GetCompleteFile())
+      continue;
+
+    if (!sourcefile->GetTargetExists() || 0 == sourcefile->BlocksFound())
+      return true;
+  }
+
+  return false;
+}
+
 Result Par2Repairer::ScanOutcome(void)
 {
   UpdateVerificationResults();
@@ -352,6 +374,7 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
 
   renamedlist.clear();
   othernamedfiles.clear();
+  extrafilesskipped = false;
 
   if (!PrepareForScanning())
   {
@@ -371,7 +394,17 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
     return eFileIOError;
   }
 
-  if (completefilecount < mainpacket->RecoverableFileCount())
+  const bool incomplete = completefilecount < mainpacket->RecoverableFileCount();
+
+  if (incomplete && !ExtraFilesNeeded())
+    extrafilesskipped = std::any_of(extrafiles.begin(), extrafiles.end(),
+                                    [this](const std::string &name) {
+                                      if (IsPar2Filename(name))
+                                        return false;
+                                      const std::string pathname = DiskFile::GetCanonicalPathname(name);
+                                      return 0 == diskFileMap.Find(pathname) && DiskFile::FileExists(pathname);
+                                    });
+  else if (incomplete)
   {
     // Scan any extra files specified on the command line
     if (!VerifyExtraFiles(extrafiles, basepath, renameonly) || IsCancelled())
@@ -719,6 +752,7 @@ bool Par2Repairer::GetVerifyResult(Par2VerifyResult *result) const
   result->availableblockcount = availableblockcount;
   result->missingblockcount = missingblockcount;
   result->recoveryblockcount = (u32)recoverypacketmap.size();
+  result->extrafilesskipped = extrafilesskipped;
 
   return true;
 }
@@ -3110,15 +3144,7 @@ void Par2Repairer::UpdateVerificationResults(void)
       }
       else
       {
-        // Count the number of blocks that have been found
-        std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
-        for (u32 blocknumber=0; blocknumber<sourcefile->BlockCount(); ++blocknumber, ++sb)
-        {
-          DataBlock &datablock = *sb;
-
-          if (datablock.IsSet())
-            availableblockcount++;
-        }
+        availableblockcount += sourcefile->BlocksFound();
 
         // Does the target file exist
         if (sourcefile->GetTargetExists())

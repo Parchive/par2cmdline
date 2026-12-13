@@ -162,6 +162,12 @@ DiskFile* Par2RepairerSourceFile::GetCompleteFile(void) const
   return completefile;
 }
 
+u32 Par2RepairerSourceFile::BlocksFound(void) const
+{
+  return (u32)std::count_if(sourceblocks, sourceblocks + blockcount,
+                            [](const DataBlock &datablock) {return datablock.IsSet();});
+}
+
 // Remember which source and target blocks will be used by this file
 // and set their lengths appropriately
 void Par2RepairerSourceFile::SetBlocks(u32 _blocknumber,
