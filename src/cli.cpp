@@ -149,8 +149,8 @@ public:
     extraheader = false;
   }
 
-  // A verify has come to a result: when it went on to the extra files and
-  // there were none to scan, say so as it would have with some
+  // A verify has come to a result: say when it left the extra files
+  // unsearched, or went on to them and there were none to scan
   void Verified(const u32 recoverablefilecount, const bool extrafilesskipped)
   {
     std::lock_guard<std::mutex> lock(mutex);

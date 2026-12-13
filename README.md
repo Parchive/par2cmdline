@@ -287,7 +287,7 @@ e.g.:
 
 This tells par2cmdline to scan the file called *other.mpg* to see if it contains any data belonging to the original data files.
 
-If one of the extra files specified in this way is an exact match for a data file, then the repair process will rename the file so that it has the correct filename.
+If one of the extra files specified in this way is scanned and is an exact match for a data file, then the repair process will rename the file so that it has the correct filename.
 
 Because par2cmdline is designed to be able to find good data within a damaged file, it can do the same with incomplete files downloaded from UseNet. If some of the articles for a file are missing, you should still download the file and save it to disk for par2cmdline to scan. If you do this then you may find that you can carry out a repair in a situation where you would not otherwise have sufficient recovery data.
 

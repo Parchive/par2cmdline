@@ -1435,7 +1435,7 @@ int test17() {
   return failed;
 }
 
-// Extra files are searched only when the repair needs them or when asked to
+// Extra files are searched only when the recovery blocks fall short or a file has nothing found
 int test18() {
   const std::string dir = "runlibpar2_test18";
   const std::string datafile = dir + PATHSEP "file.data";
@@ -1457,7 +1457,7 @@ int test18() {
     data << content;
   }
 
-  // The extra file holds every block, so whether it was searched shows in the count
+  // The extra file holds every block shifted by one byte
   auto damage = [&](int blocks) {
     std::string damaged = content;
     for (int b = 0; b < blocks; ++b)

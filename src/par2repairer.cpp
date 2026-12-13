@@ -395,7 +395,6 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
 
   const bool incomplete = completefilecount < mainpacket->RecoverableFileCount();
 
-  // Searching an extra file reads all of it, so it is left out unless needed
   if (incomplete && !ExtraFilesNeeded())
     extrafilesskipped = std::any_of(extrafiles.begin(), extrafiles.end(),
                                     [this](const std::string &name) {
