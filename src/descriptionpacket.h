@@ -45,7 +45,7 @@ public:
   void HashFull(const MD5Hash &hash);
 
   // Compute and return the file id hash from information in the packet
-  void ComputeFileId(void);
+  void ComputeFileId(MD5Stream &md5);
   const MD5Hash& FileId(void) const;
 
   // Return the size of the file

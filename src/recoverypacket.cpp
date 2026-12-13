@@ -37,12 +37,6 @@ RecoveryPacket::RecoveryPacket(void)
 {
   diskfile = NULL;
   offset = 0;
-  packetcontext = NULL;
-}
-
-RecoveryPacket::~RecoveryPacket(void)
-{
-  delete packetcontext;
 }
 
 // Create a recovery packet.
@@ -55,7 +49,8 @@ void RecoveryPacket::Create(DiskFile      *_diskfile,
                             u64            _offset,
                             u64            _blocksize,
                             u32            _exponent,
-                            const MD5Hash &_setid)
+                            const MD5Hash &_setid,
+                            std::unique_ptr<MD5Stream> _md5)
 {
   diskfile = _diskfile;
   offset = _offset;
@@ -69,9 +64,10 @@ void RecoveryPacket::Create(DiskFile      *_diskfile,
   packet.exponent      = _exponent;
 
   // Start computation of the packet hash
-  packetcontext = new MD5Context;
-  packetcontext->Update(&packet.header.setid,
-                        sizeof(RECOVERYBLOCKPACKET)-offsetof(RECOVERYBLOCKPACKET, header.setid));
+  md5 = std::move(_md5);
+  md5->Reset();
+  md5->Update(&packet.header.setid,
+              sizeof(RECOVERYBLOCKPACKET)-offsetof(RECOVERYBLOCKPACKET, header.setid));
 
   // Set the data block to immediately follow the header on disk
   datablock.SetLocation(_diskfile, _offset + sizeof(packet));
@@ -84,7 +80,7 @@ bool RecoveryPacket::WriteData(u64 position,
                                const void *buffer)
 {
   // Update the packet hash
-  packetcontext->Update(buffer, size);
+  md5->Update(buffer, size);
 
   // Write the data to the data block
   size_t wrote;
@@ -95,7 +91,7 @@ bool RecoveryPacket::WriteData(u64 position,
 bool RecoveryPacket::WriteHeader(void)
 {
   // Finish computing the packet hash
-  packetcontext->Final(packet.header.hash);
+  md5->Final(packet.header.hash.hash);
 
   // Write the header to disk
   return diskfile->Write(offset, &packet, sizeof(packet));

@@ -117,18 +117,17 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
       return false;
     }
 
+    std::unique_ptr<MD5Stream> md5 = NewMD5Stream(backends);
+
     // Compute the hash of the data read from the file
-    MD5Context context;
-    context.Update(buffer, buffersize);
+    MD5Hash hash = MD5Of(*md5, buffer, buffersize);
     delete [] buffer;
-    MD5Hash hash;
-    context.Final(hash);
 
     // Store the hash in the descriptionpacket and compute the file id
     descriptionpacket->Hash16k(hash);
 
     // Compute the fileid and store it in the verification packet.
-    descriptionpacket->ComputeFileId();
+    descriptionpacket->ComputeFileId(*md5);
     verificationpacket->FileId(descriptionpacket->FileId());
     if (unicodefilenamepacket)
       unicodefilenamepacket->FileId(descriptionpacket->FileId());
@@ -281,7 +280,7 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
     delete [] buffer;
 
     // Compute the fileid and store it in the verification packet.
-    descriptionpacket->ComputeFileId();
+    descriptionpacket->ComputeFileId(*NewMD5Stream(backends));
     verificationpacket->FileId(descriptionpacket->FileId());
     if (unicodefilenamepacket)
       unicodefilenamepacket->FileId(descriptionpacket->FileId());

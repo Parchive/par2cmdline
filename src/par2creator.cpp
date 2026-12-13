@@ -603,7 +603,7 @@ bool Par2SetCreator::CreateMainPacket(void)
   criticalpackets.push_back(mainpacket);
 
   // Create the packet (sourcefiles will get sorted into FileId order).
-  return mainpacket->Create(sourcefiles, blocksize);
+  return mainpacket->Create(sourcefiles, blocksize, *NewMD5Stream(backends));
 }
 
 // Create the creator packet.
@@ -613,7 +613,7 @@ bool Par2SetCreator::CreateCreatorPacket(void)
   creatorpacket = new CreatorPacket;
 
   // Create the packet
-  return creatorpacket->Create(mainpacket->SetId());
+  return creatorpacket->Create(mainpacket->SetId(), *NewMD5Stream(backends));
 }
 
 // Initialise all of the source blocks ready to start reading data from the source files.
@@ -878,7 +878,7 @@ bool Par2SetCreator::InitialiseOutputFiles(void)
           while (exponent < limit)
           {
             // Add the next recovery packet
-            recoverypacket->Create(&*recoveryfile, offset, blocksize, exponent, setid);
+            recoverypacket->Create(&*recoveryfile, offset, blocksize, exponent, setid, NewMD5Stream(backends));
 
             offset += recoverypacket->PacketLength();
             ++recoverypacket;
@@ -1182,6 +1182,8 @@ bool Par2SetCreator::FinishCriticalPackets(void)
   // Get the setid from the main packet
   const MD5Hash &setid = mainpacket->SetId();
 
+  std::unique_ptr<MD5Stream> md5 = NewMD5Stream(backends);
+
   for (std::list<CriticalPacket*>::iterator criticalpacket=criticalpackets.begin();
        criticalpacket!=criticalpackets.end();
        criticalpacket++)
@@ -1189,7 +1191,7 @@ bool Par2SetCreator::FinishCriticalPackets(void)
     // Store the setid in each of the critical packets
     // and compute the packet_hash of each one.
 
-    (*criticalpacket)->FinishPacket(setid);
+    (*criticalpacket)->FinishPacket(setid, *md5);
   }
 
   return true;

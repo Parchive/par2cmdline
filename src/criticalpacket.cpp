@@ -38,16 +38,14 @@ bool CriticalPacket::WritePacket(DiskFile &diskfile, u64 fileoffset) const
   return diskfile.Write(fileoffset, packetdata, packetlength);
 }
 
-void CriticalPacket::FinishPacket(const MD5Hash &setid)
+void CriticalPacket::FinishPacket(const MD5Hash &setid, MD5Stream &md5)
 {
   assert(packetdata != 0 && packetlength >= sizeof(PACKET_HEADER));
 
   PACKET_HEADER *header = (PACKET_HEADER*)packetdata;
   header->setid = setid;
 
-  MD5Context packetcontext;
-  packetcontext.Update(&header->setid, packetlength - offsetof(PACKET_HEADER, setid));
-  packetcontext.Final(header->hash);
+  header->hash = MD5Of(md5, &header->setid, packetlength - offsetof(PACKET_HEADER, setid));
 }
 
 

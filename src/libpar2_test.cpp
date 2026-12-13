@@ -1748,7 +1748,9 @@ private:
 int test21() {
   const char *const datafile = "libpar2_test21.data";
   const char *const leftovers[] = {datafile, "libpar2_test21.par2",
-                                   "libpar2_test21.vol0+2.par2", "libpar2_test21.vol2+2.par2"};
+                                   "libpar2_test21.vol0+2.par2", "libpar2_test21.vol2+2.par2",
+                                   "libpar2_test21b.par2",
+                                   "libpar2_test21b.vol0+2.par2", "libpar2_test21b.vol2+2.par2"};
 
   for (const char *leftover : leftovers)
     remove(leftover);
@@ -1803,6 +1805,40 @@ int test21() {
       failed = 1;
     } else if (stream == corrupting && (loaded || info.recoveryblockcount != 0)) {
       std::cerr << "packets whose hash does not check out were used" << std::endl;
+      failed = 1;
+    }
+  }
+
+  // The packets of a set being created are hashed by it too
+  if (!failed) {
+    std::atomic<u64> bytes(0);
+
+    Backends backends;
+    backends.md5stream = [&bytes]() {
+      return std::unique_ptr<MD5Stream>(new CountingMD5Stream(&bytes, true));
+    };
+
+    Par2Creator broken("", backends);
+    broken.SetSourceFiles(std::vector<std::string>(1, datafile));
+    broken.SetBlockSize(4096);
+    broken.SetRecoveryBlockCount(4);
+    broken.SetRecoveryFileScheme(scUniform, 2);
+
+    result = broken.Create("libpar2_test21b");
+
+    Par2Verifier verifier("");
+    Par2SetInfo info;
+    const bool loaded = verifier.AddPar2File("libpar2_test21b.par2") == eSuccess
+                     && verifier.GetSetInfo(&info) && info.recoveryblockcount > 0;
+
+    if (result != eSuccess) {
+      std::cerr << "creating with the MD5 stream returned " << result << std::endl;
+      failed = 1;
+    } else if (bytes < 4 * 4096) {
+      std::cerr << "the MD5 stream was given " << bytes << " bytes while creating" << std::endl;
+      failed = 1;
+    } else if (loaded) {
+      std::cerr << "packets created with a broken MD5 stream checked out" << std::endl;
       failed = 1;
     }
   }

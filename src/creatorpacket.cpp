@@ -36,7 +36,7 @@ static char THIS_FILE[]=__FILE__;
 // the set_id_hash (which is normally computed from information in the
 // main packet).
 
-bool CreatorPacket::Create(const MD5Hash &setid)
+bool CreatorPacket::Create(const MD5Hash &setid, MD5Stream &md5)
 {
   std::string creator = "Created by " PACKAGE " version " VERSION ".";
 
@@ -54,9 +54,7 @@ bool CreatorPacket::Create(const MD5Hash &setid)
   memcpy(packet->client, creator.c_str(), creator.size());
 
   // Compute the packet hash
-  MD5Context packetcontext;
-  packetcontext.Update(&packet->header.setid, packetlength - offsetof(PACKET_HEADER, setid));
-  packetcontext.Final(packet->header.hash);
+  packet->header.hash = MD5Of(md5, &packet->header.setid, packetlength - offsetof(PACKET_HEADER, setid));
 
   return true;
 }

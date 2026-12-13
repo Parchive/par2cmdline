@@ -48,7 +48,7 @@ public:
   void*   AllocatePacket(size_t length, size_t extra = 0);
 
   // Finish a packet (by storing the set_id_hash and then computing the packet_hash).
-  void    FinishPacket(const MD5Hash &set_id_hash);
+  void    FinishPacket(const MD5Hash &set_id_hash, MD5Stream &md5);
 
   // Sort critical packets by type and FileId
   static bool CompareLess(const CriticalPacket* const &left, const CriticalPacket* const &right);

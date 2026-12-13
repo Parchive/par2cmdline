@@ -68,17 +68,15 @@ void DescriptionPacket::HashFull(const MD5Hash &hash)
   ((FILEDESCRIPTIONPACKET *)packetdata)->hashfull = hash;
 }
 
-void DescriptionPacket::ComputeFileId(void)
+void DescriptionPacket::ComputeFileId(MD5Stream &md5)
 {
   FILEDESCRIPTIONPACKET *packet = ((FILEDESCRIPTIONPACKET *)packetdata);
 
   // Compute the fileid from the hash, length, and name fields in the packet.
 
-  MD5Context context;
-  context.Update(&packet->hash16k,
-                 sizeof(FILEDESCRIPTIONPACKET)-offsetof(FILEDESCRIPTIONPACKET,hash16k)
-                 +strlen((const char*)packet->name));
-  context.Final(packet->fileid);
+  packet->fileid = MD5Of(md5, &packet->hash16k,
+                         sizeof(FILEDESCRIPTIONPACKET)-offsetof(FILEDESCRIPTIONPACKET,hash16k)
+                         +strlen((const char*)packet->name));
 }
 
 // Load a description packet from a specified file
