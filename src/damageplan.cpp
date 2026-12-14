@@ -1,0 +1,112 @@
+//  This file is part of par2cmdline (a PAR 2.0 compatible file verification and
+//  repair tool). See http://parchive.sourceforge.net for details of PAR 2.0.
+//
+//  Copyright (c) 2026 Michael Nightingale
+//
+//  par2cmdline is free software; you can redistribute it and/or modify
+//  it under the terms of the GNU General Public License as published by
+//  the Free Software Foundation; either version 2 of the License, or
+//  (at your option) any later version.
+//
+//  par2cmdline is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//  GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License
+//  along with this program; if not, write to the Free Software
+//  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+
+#include "libpar2internal.h"
+#include "damageplan.h"
+
+namespace par2
+{
+
+std::vector<DamageRegion> PlanDamagedRegions(u64                             blocksize,
+                                             const std::vector<bool>        &found,
+                                             const std::vector<DamagedFile> &files)
+{
+  const size_t blockcount = found.size();
+
+  // The byte ranges within each block not found that its file's ranges cover
+  std::vector<std::vector<std::pair<u64, u64> > > spans(blockcount);
+
+  for (const DamagedFile &file : files)
+  {
+    for (const std::pair<u64, u64> &range : file.ranges)
+    {
+      const u64 start = range.first;
+      if (0 == range.second || start >= file.filesize)
+        continue;
+
+      const u64 end = range.second > file.filesize - start ? file.filesize : start + range.second;
+
+      for (u64 blocknumber = start / blocksize; blocknumber <= (end - 1) / blocksize; blocknumber++)
+      {
+        const u64 index = file.firstblock + blocknumber;
+        if (index >= blockcount || found[(size_t)index])
+          continue;
+
+        const u64 blockstart = blocknumber * blocksize;
+        const u64 from = std::max(start, blockstart) - blockstart;
+        const u64 to = std::min(end, blockstart + blocksize) - blockstart;
+
+        spans[(size_t)index].push_back(std::make_pair(from & ~(u64)1, std::min(blocksize, (to + 1) & ~(u64)1)));
+      }
+    }
+  }
+
+  std::set<u64> boundaries;
+  boundaries.insert(0);
+  boundaries.insert(blocksize);
+  for (const auto &blockspans : spans)
+  {
+    for (const std::pair<u64, u64> &span : blockspans)
+    {
+      boundaries.insert(span.first);
+      boundaries.insert(span.second);
+    }
+  }
+
+  std::vector<DamageRegion> regions;
+
+  for (auto boundary = boundaries.begin(); std::next(boundary) != boundaries.end(); ++boundary)
+  {
+    const u64 from = *boundary;
+    const u64 to = *std::next(boundary);
+
+    std::vector<bool> present(blockcount);
+    for (size_t index = 0; index < blockcount; index++)
+    {
+      if (found[index])
+      {
+        present[index] = true;
+      }
+      else if (!spans[index].empty())
+      {
+        // Every span edge is a boundary, so a span covers all of this region or none of it
+        present[index] = std::none_of(spans[index].begin(), spans[index].end(),
+                                      [from, to](const std::pair<u64, u64> &span) {
+                                        return span.first <= from && to <= span.second;
+                                      });
+      }
+    }
+
+    if (!regions.empty() && regions.back().present == present)
+    {
+      regions.back().length += to - from;
+      continue;
+    }
+
+    DamageRegion region;
+    region.offset = from;
+    region.length = to - from;
+    region.present = std::move(present);
+    regions.push_back(std::move(region));
+  }
+
+  return regions;
+}
+
+} // namespace par2
