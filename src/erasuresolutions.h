@@ -47,25 +47,37 @@ struct ErasureSolution
   ReedSolomon<Galois16> rs;
 };
 
-// The solutions for every erased set a repair has asked for, each solved once,
-// for one processor.
+// The solutions for every erased set a repair has asked for, each matrix
+// solved at most once, and each set offered once to each processor.
 class ErasureSolutions
 {
 public:
   // The solution for the source blocks present marks missing, from the
-  // recovery blocks with the exponents in available, lowest first
+  // recovery blocks with the exponents in available, lowest first. The
+  // erasure is offered to processor, when there is one and it has not been
+  // offered it before.
   Result Solve(const std::vector<bool> &present,
                const std::vector<u16>  &available,
-               Processor               &processor,
+               Processor               *processor,
                Par2Observer            *observer,
                Verbosity                verbosity,
                ErrorLog                &errorlog,
                const ErasureSolution  *&solution);
 
+  // Forget which sets were offered, keeping the matrices solved
+  void ForgetOffers(void);
+
   void Clear(void) {solutions.clear();}
 
 private:
-  std::map<std::vector<bool>, std::unique_ptr<ErasureSolution> > solutions;
+  struct Entry
+  {
+    std::unique_ptr<ErasureSolution> solution;
+    bool                             offered = false;
+    bool                             solved = false;
+  };
+
+  std::map<std::vector<bool>, Entry> solutions;
 };
 
 } // namespace par2

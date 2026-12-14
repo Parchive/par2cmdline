@@ -25,29 +25,31 @@ namespace par2
 
 Result ErasureSolutions::Solve(const std::vector<bool> &present,
                                const std::vector<u16>  &available,
-                               Processor               &processor,
+                               Processor               *processor,
                                Par2Observer            *observer,
                                Verbosity                verbosity,
                                ErrorLog                &errorlog,
                                const ErasureSolution  *&solution)
 {
-  auto found = solutions.find(present);
-  if (found != solutions.end())
-  {
-    solution = found->second.get();
-    return eSuccess;
-  }
-
   solution = 0;
 
-  std::unique_ptr<ErasureSolution> solved(new ErasureSolution);
+  const bool known = solutions.count(present) != 0;
+  Entry &entry = solutions[present];
 
-  // Set the number of source blocks and which of them are present
-  if (!solved->rs.SetInput(present))
+  if (!known)
   {
-    errorlog.Record(ecInternalError, "Could not give the source blocks to the Reed Solomon matrix");
-    return eLogicError;
+    entry.solution.reset(new ErasureSolution);
+
+    // Set the number of source blocks and which of them are present
+    if (!entry.solution->rs.SetInput(present))
+    {
+      solutions.erase(present);
+      errorlog.Record(ecInternalError, "Could not give the source blocks to the Reed Solomon matrix");
+      return eLogicError;
+    }
   }
+
+  ErasureSolution &solved = *entry.solution;
 
   u32 missing = 0;
   for (bool here : present)
@@ -55,44 +57,66 @@ Result ErasureSolutions::Solve(const std::vector<bool> &present,
 
   if (missing > 0)
   {
-    // Every recovery block loaded is offered, those beyond the number missing
-    // standing in for any which cannot rebuild what is missing
-    for (u16 exponent : available)
-    {
-      if (!solved->rs.SetOutput(true, exponent))
-      {
-        errorlog.Record(ecInternalError, "Could not give a recovery block to the Reed Solomon matrix");
-        return eLogicError;
-      }
-    }
-
     // Offer the erasure pattern, so that an implementation able to solve it for
     // itself is not made to wait for the matrix to be inverted only to read
     // columns out of it
-    solved->exponents = available;
-    solved->ownfactors = processor.OfferErasures(present, solved->exponents);
-
-    if (!solved->ownfactors)
+    if (0 != processor && !entry.offered)
     {
-      if (!solved->rs.Compute(observer, verbosity))
+      entry.offered = true;
+
+      std::vector<u16> exponents = available;
+      solved.ownfactors = processor->OfferErasures(present, exponents);
+      if (solved.ownfactors)
+        solved.exponents = exponents;
+    }
+    else if (0 == processor)
+    {
+      solved.ownfactors = false;
+    }
+
+    if (!solved.ownfactors && !entry.solved)
+    {
+      // Every recovery block loaded is offered, those beyond the number missing
+      // standing in for any which cannot rebuild what is missing
+      for (u16 exponent : available)
       {
+        if (!solved.rs.SetOutput(true, exponent))
+        {
+          solutions.erase(present);
+          errorlog.Record(ecInternalError, "Could not give a recovery block to the Reed Solomon matrix");
+          return eLogicError;
+        }
+      }
+
+      if (!solved.rs.Compute(observer, verbosity))
+      {
+        solutions.erase(present);
         errorlog.Record(ecRecoveryUnsolvable, "The recovery blocks loaded cannot rebuild this combination of missing blocks");
         return eRepairNotPossible;
       }
 
-      solved->exponents = solved->rs.UsedExponents();
+      entry.solved = true;
     }
 
-    if (solved->exponents.size() != missing)
+    if (!solved.ownfactors)
+      solved.exponents = solved.rs.UsedExponents();
+
+    if (solved.exponents.size() != missing)
     {
+      solutions.erase(present);
       errorlog.Record(ecInternalError, "The Reed Solomon matrix did not use one recovery block for each missing block");
       return eLogicError;
     }
   }
 
-  solution = solved.get();
-  solutions[present] = std::move(solved);
+  solution = &solved;
   return eSuccess;
+}
+
+void ErasureSolutions::ForgetOffers(void)
+{
+  for (auto &found : solutions)
+    found.second.offered = false;
 }
 
 } // namespace par2

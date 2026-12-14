@@ -3834,7 +3834,7 @@ Result Par2Repairer::SolveRegion(RepairRegion &region)
   for (const auto &rp : recoverypacketmap)
     available.push_back((u16)rp.first);
 
-  const Result solved = erasuresolutions.Solve(region.present, available, *processor,
+  const Result solved = erasuresolutions.Solve(region.present, available, processor.get(),
                                                observer, verbosity, errorlog, region.solution);
   if (solved != eSuccess)
     return solved;

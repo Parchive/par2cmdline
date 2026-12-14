@@ -75,8 +75,8 @@ int test1() {
 
   const ErasureSolution *first = 0;
   const ErasureSolution *second = 0;
-  if (solutions.Solve(present, available, processor, 0, vbNone, errorlog, first) != eSuccess
-      || solutions.Solve(present, available, processor, 0, vbNone, errorlog, second) != eSuccess)
+  if (solutions.Solve(present, available, &processor, 0, vbNone, errorlog, first) != eSuccess
+      || solutions.Solve(present, available, &processor, 0, vbNone, errorlog, second) != eSuccess)
   {
     std::cerr << "test1: the erasure could not be solved" << std::endl;
     return 1;
@@ -114,8 +114,8 @@ int test2() {
 
   const ErasureSolution *one = 0;
   const ErasureSolution *two = 0;
-  if (solutions.Solve({false, true, true, true}, available, processor, 0, vbNone, errorlog, one) != eSuccess
-      || solutions.Solve({true, false, false, true}, available, processor, 0, vbNone, errorlog, two) != eSuccess)
+  if (solutions.Solve({false, true, true, true}, available, &processor, 0, vbNone, errorlog, one) != eSuccess
+      || solutions.Solve({true, false, false, true}, available, &processor, 0, vbNone, errorlog, two) != eSuccess)
   {
     std::cerr << "test2: the erasures could not be solved" << std::endl;
     return 1;
@@ -160,8 +160,8 @@ int test3() {
 
   const ErasureSolution *first = 0;
   const ErasureSolution *second = 0;
-  if (solutions.Solve(present, available, processor, 0, vbNone, errorlog, first) != eSuccess
-      || solutions.Solve(present, available, processor, 0, vbNone, errorlog, second) != eSuccess)
+  if (solutions.Solve(present, available, &processor, 0, vbNone, errorlog, first) != eSuccess
+      || solutions.Solve(present, available, &processor, 0, vbNone, errorlog, second) != eSuccess)
   {
     std::cerr << "test3: the erasure could not be solved" << std::endl;
     return 1;
@@ -195,7 +195,7 @@ int test4() {
   const ErasureSolution *solution = 0;
   for (int attempt = 0; attempt < 2; attempt++)
   {
-    if (solutions.Solve(present, available, processor, 0, vbNone, errorlog, solution) != eRepairNotPossible
+    if (solutions.Solve(present, available, &processor, 0, vbNone, errorlog, solution) != eRepairNotPossible
         || solution != 0)
     {
       std::cerr << "test4: two missing blocks were solved from one recovery block" << std::endl;
@@ -207,6 +207,78 @@ int test4() {
   if (!errorlog.First(&error) || error.code != ecRecoveryUnsolvable)
   {
     std::cerr << "test4: the failure was not recorded as unsolvable" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+// A set solved with no processor is offered to none, and the processor given
+// it afterwards is offered it and, declining, has the matrix already solved
+int test5() {
+  CountingProcessor processor;
+  ErasureSolutions solutions;
+  ErrorLog errorlog;
+
+  const std::vector<bool> present = {true, false, true, false};
+  const std::vector<u16> available = {0, 1, 2};
+
+  const ErasureSolution *checked = 0;
+  const ErasureSolution *offered = 0;
+  if (solutions.Solve(present, available, 0, 0, vbNone, errorlog, checked) != eSuccess
+      || solutions.Solve(present, available, &processor, 0, vbNone, errorlog, offered) != eSuccess)
+  {
+    std::cerr << "test5: the erasure could not be solved" << std::endl;
+    return 1;
+  }
+
+  if (processor.offers != 1 || checked != offered)
+  {
+    std::cerr << "test5: the processor was offered the erasure " << processor.offers << " times" << std::endl;
+    return 1;
+  }
+
+  if (offered->ownfactors || offered->exponents != std::vector<u16>({0, 1}))
+  {
+    std::cerr << "test5: the matrix did not use the two lowest recovery blocks" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+
+// A new processor is offered a set the last one took for itself, and is given
+// the matrix when it declines
+int test6() {
+  CountingProcessor taker(true);
+  CountingProcessor decliner;
+  ErasureSolutions solutions;
+  ErrorLog errorlog;
+
+  const std::vector<bool> present = {true, false, true};
+  const std::vector<u16> available = {0, 3, 7};
+
+  const ErasureSolution *taken = 0;
+  if (solutions.Solve(present, available, &taker, 0, vbNone, errorlog, taken) != eSuccess
+      || !taken->ownfactors || taken->exponents != std::vector<u16>({7}))
+  {
+    std::cerr << "test6: the first processor did not take the erasure" << std::endl;
+    return 1;
+  }
+
+  solutions.ForgetOffers();
+
+  const ErasureSolution *declined = 0;
+  if (solutions.Solve(present, available, &decliner, 0, vbNone, errorlog, declined) != eSuccess)
+  {
+    std::cerr << "test6: the erasure could not be solved for the second processor" << std::endl;
+    return 1;
+  }
+
+  if (decliner.offers != 1 || declined->ownfactors || declined->exponents != std::vector<u16>({0}))
+  {
+    std::cerr << "test6: the second processor was not given the matrix" << std::endl;
     return 1;
   }
 
@@ -229,6 +301,14 @@ int main() {
   }
   if (test4()) {
     std::cerr << "FAILED: test4" << std::endl;
+    return 1;
+  }
+  if (test5()) {
+    std::cerr << "FAILED: test5" << std::endl;
+    return 1;
+  }
+  if (test6()) {
+    std::cerr << "FAILED: test6" << std::endl;
     return 1;
   }
 
