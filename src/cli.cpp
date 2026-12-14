@@ -816,18 +816,18 @@ static Result Repair(CommandLine &commandline, const Backends &backends, Printer
               << " recovery blocks available.\n";
     printer.Out(nlNormal, summary.str());
 
-    if (verified.recoveryblockcount >= verified.missingblockcount)
+    if (verified.recoveryblockcount >= verified.recoveryblocksneeded)
     {
       printer.Out(nlQuiet, "Repair is possible.\n");
 
       std::ostringstream usage;
-      if (verified.recoveryblockcount > verified.missingblockcount)
+      if (verified.recoveryblockcount > verified.recoveryblocksneeded)
         usage << "You have an excess of "
-              << verified.recoveryblockcount - verified.missingblockcount
+              << verified.recoveryblockcount - verified.recoveryblocksneeded
               << " recovery blocks.\n";
 
-      if (verified.missingblockcount > 0)
-        usage << verified.missingblockcount
+      if (verified.recoveryblocksneeded > 0)
+        usage << verified.recoveryblocksneeded
               << " recovery blocks will be used to repair.\n";
       else if (verified.recoveryblockcount > 0)
         usage << "None of the recovery blocks will be used for the repair.\n";
@@ -837,7 +837,7 @@ static Result Repair(CommandLine &commandline, const Backends &backends, Printer
     {
       std::ostringstream needed;
       needed << "Repair is not possible.\n"
-                "You need " << verified.missingblockcount - verified.recoveryblockcount
+                "You need " << verified.recoveryblocksneeded - verified.recoveryblockcount
              << " more recovery blocks to be able to repair.\n";
       printer.Out(nlQuiet, needed.str());
     }

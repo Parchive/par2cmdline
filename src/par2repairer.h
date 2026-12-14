@@ -119,6 +119,13 @@ public:
   // Whether a range the caller gave lies within the file
   bool HasDamagedRange(const Par2RepairerSourceFile *sourcefile) const;
 
+  // Whether a repair writes into the damaged files
+  void SetInPlaceRepair(const bool _inplacerepair) {inplacerepair = _inplacerepair;}
+
+  // The recovery blocks a repair needs, which is missingblockcount unless
+  // ranges reduce it
+  u32 RecoveryBlocksNeeded(void) const;
+
 protected:
   // Steps in verifying and repairing files:
 
@@ -442,6 +449,7 @@ protected:
   bool                      fullhash;                // Should the whole of each file be hashed too
   bool                      extrafilesskipped;       // Whether the last verify left extra files unsearched
   bool                      anyvouched;              // Whether any blocks were vouched present through SetKnownBlocks
+  bool                      inplacerepair;           // Whether a repair will be in place
   bool                      inplacewritten;          // Whether a repair has started writing into files repaired in place
 
   bool                      firstpacket;             // Whether or not a valid packet has been found.
