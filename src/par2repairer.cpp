@@ -467,8 +467,16 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       totaldata += region.length * sourceblockcount;
     }
 
-    // Allocate memory buffers for reading and writing data to disk, and
-    // build the processor, which is offered the erasures below.
+    erasuresolutions.Clear();
+
+    // Whether any region rebuilds more blocks than there are recovery blocks
+    if (outputcount > recoverypacketmap.size())
+    {
+      DeleteIncompleteTargetFiles();
+      return eRepairNotPossible;
+    }
+
+    // Allocate memory buffers for reading and writing data to disk
     if (!AllocateBuffers(memorylimit, outputcount))
     {
       // Delete all of the partly reconstructed files
@@ -477,15 +485,18 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       return eMemoryError;
     }
 
-    // Compute the Reed Solomon matrix for every region before any is written
-    for (RepairRegion &region : regions)
+    // Solve the matrix of every one of several regions before any is written
+    if (regions.size() > 1)
     {
-      const Result computed = SolveRegion(region);
-      if (computed != eSuccess)
+      for (RepairRegion &region : regions)
       {
-        // Delete all of the partly reconstructed files
-        DeleteIncompleteTargetFiles();
-        return computed;
+        const Result computed = SolveRegion(region, 0);
+        if (computed != eSuccess)
+        {
+          // Delete all of the partly reconstructed files
+          DeleteIncompleteTargetFiles();
+          return computed;
+        }
       }
     }
 
@@ -496,8 +507,28 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
 
     for (size_t index = 0; index < regions.size(); index++)
     {
-      const RepairRegion &region = regions[index];
+      RepairRegion &region = regions[index];
       const u64 regionend = region.offset + region.length;
+
+      // Build the processor, which is offered the region's erasures
+      if (regions.size() == 1 || !region.outputblocks.empty())
+      {
+        if (!BuildProcessor(memorylimit, (u32)region.outputblocks.size()))
+        {
+          // Delete all of the partly reconstructed files
+          DeleteIncompleteTargetFiles();
+          errorlog.RecordIfNone(ecOutOfMemory, "Could not allocate buffer memory");
+          return eMemoryError;
+        }
+
+        const Result computed = SolveRegion(region, processor.get());
+        if (computed != eSuccess)
+        {
+          // Delete all of the partly reconstructed files
+          DeleteIncompleteTargetFiles();
+          return computed;
+        }
+      }
 
       u64 blockoffset = region.offset;
       while (blockoffset < regionend)
@@ -799,6 +830,37 @@ bool Par2Repairer::SetKnownBlocks(const std::string &filename,
     anyvouched = true;
 
   return true;
+}
+
+// Accept the caller's word on which bytes of this file are damaged
+bool Par2Repairer::SetDamagedRanges(const std::string &filename,
+                                    const std::vector<std::pair<u64, u64> > &ranges)
+{
+  if (ranges.empty())
+  {
+    damagedranges.erase(filename);
+    return true;
+  }
+
+  if (!sourcefilesbyname.empty() && 0 == FindSourceFile(filename))
+    return false;
+
+  damagedranges[filename] = ranges;
+  return true;
+}
+
+// Whether a range the caller gave lies within the file
+bool Par2Repairer::HasDamagedRange(const Par2RepairerSourceFile *sourcefile) const
+{
+  auto dr = damagedranges.find(sourcefile->FileName());
+  if (dr == damagedranges.end())
+    return false;
+
+  const u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
+  return std::any_of(dr->second.begin(), dr->second.end(),
+                     [filesize](const std::pair<u64, u64> &range) {
+                       return range.second > 0 && range.first < filesize;
+                     });
 }
 
 // Use the blocks the caller has vouched for instead of scanning the file. The
@@ -2051,7 +2113,7 @@ bool Par2Repairer::AllocateSourceBlocks(void)
         // Allocate the source and target DataBlocks to the sourcefile
         sourcefile->SetBlocks(blocknumber, blockcount, sourceblock, targetblock, blocksize);
 
-        blocknumber++;
+        blocknumber += blockcount;
 
         sourceblock += blockcount;
         targetblock += blockcount;
@@ -3427,7 +3489,8 @@ void Par2Repairer::ReportWritten(void)
     result.blocksfound = BlocksNeeded(sourcefile);
     result.blocksneeded = BlocksNeeded(sourcefile);
     u32 rewritten = 0;
-    result.byteswritten = RewrittenBytes(sourcefile, blocksize, &rewritten);
+    RewrittenBytes(sourcefile, blocksize, &rewritten);
+    result.byteswritten = WrittenBytes(sourcefile->GetTargetFile());
 
     // A file repaired in place had only some of its blocks written
     if (0 != inplacefiles.count(sourcefile->GetTargetFile()))
@@ -3439,6 +3502,26 @@ void Par2Repairer::ReportWritten(void)
     observer->OnFile(phWriting, result.filename);
     observer->OnFileDone(phWriting, result);
   }
+}
+
+// The bytes the regions of the repair wrote to a file
+u64 Par2Repairer::WrittenBytes(const DiskFile *targetfile) const
+{
+  u64 total = 0;
+  for (const RepairRegion &region : regions)
+  {
+    auto add = [&](const DataBlock *block) {
+      if (0 != block && block->IsSet() && block->GetDiskFile() == targetfile && block->GetLength() > region.offset)
+        total += std::min(region.length, block->GetLength() - region.offset);
+    };
+
+    for (const DataBlock *block : region.copyblocks)
+      add(block);
+    for (const DataBlock *block : region.outputblocks)
+      add(block);
+  }
+
+  return total;
 }
 
 // Whether a block of a file was found in its target file at its own offset
@@ -3520,7 +3603,7 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
       reason = "it holds data that is needed to repair a file";
     else if (blockstowrite == 0)
       reason = "its blocks are intact but the file as a whole does not match";
-    else if (blockstowrite == sourcefile->BlockCount())
+    else if (blockstowrite == sourcefile->BlockCount() && !HasDamagedRange(sourcefile))
       reason = "none of its blocks were found in it";
     else if (!targetfile->OpenForUpdate(&openfailure))
       reason = "it could not be opened for writing: " + openfailure;
@@ -3799,45 +3882,85 @@ void Par2Repairer::PlanRegions(void)
 {
   regions.clear();
 
-  RepairRegion region;
-  region.offset = 0;
-  region.length = blocksize;
-  region.solution = 0;
-
-  // Which source data blocks are present and which are missing
-  region.present.reserve(sourceblockcount);
+  std::vector<bool> found;
+  found.reserve(sourceblockcount);
   for (const DataBlock &sourceblock : sourceblocks)
-    region.present.push_back(sourceblock.IsSet());
+    found.push_back(sourceblock.IsSet());
 
-  for (u32 index = 0; index < sourceblockcount; index++)
+  // Only a file repaired in place is written no more than its ranges
+  std::vector<DamagedFile> files;
+  for (const Par2RepairerSourceFile *sourcefile : sourcefiles)
   {
-    if (region.present[index])
-    {
-      // The block is read as input, and might also need to be copied
-      region.inputblocks.push_back(&sourceblocks[index]);
-      region.copyblocks.push_back(&targetblocks[index]);
-    }
-    else
-    {
-      region.outputblocks.push_back(&targetblocks[index]);
-    }
+    if (0 == sourcefile || 0 == inplacefiles.count(sourcefile->GetTargetFile()))
+      continue;
+
+    auto dr = damagedranges.find(sourcefile->FileName());
+    if (dr == damagedranges.end())
+      continue;
+
+    DamagedFile file;
+    file.firstblock = sourcefile->FirstBlockNumber();
+    file.filesize = sourcefile->GetDescriptionPacket()->FileSize();
+    file.ranges = dr->second;
+    files.push_back(std::move(file));
   }
 
-  regions.push_back(std::move(region));
+  std::vector<DamageRegion> planned = PlanDamagedRegions(blocksize, found, files);
+
+  for (DamageRegion &damage : planned)
+  {
+    RepairRegion region;
+    region.offset = damage.offset;
+    region.length = damage.length;
+    region.present = std::move(damage.present);
+    region.solution = 0;
+
+    bool copies = false;
+    for (u32 index = 0; index < sourceblockcount; index++)
+    {
+      if (!region.present[index])
+      {
+        region.outputblocks.push_back(&targetblocks[index]);
+      }
+      else if (found[index])
+      {
+        // The block is read as input, and might also need to be copied
+        region.inputblocks.push_back(&sourceblocks[index]);
+        region.copyblocks.push_back(&targetblocks[index]);
+        copies = copies || targetblocks[index].IsSet();
+      }
+      else
+      {
+        // Damaged elsewhere, the block is read where it is being repaired
+        assert(targetblocks[index].IsSet());
+        region.inputblocks.push_back(&targetblocks[index]);
+        region.copyblocks.push_back(0);
+      }
+    }
+
+    // Among several regions, one which neither rebuilds nor copies does nothing
+    if (planned.size() > 1 && region.outputblocks.empty() && !copies)
+      continue;
+
+    regions.push_back(std::move(region));
+  }
 }
 
 // Solve the Reed Solomon matrix for a region, and add the recovery blocks it
 // uses to those it reads.
-Result Par2Repairer::SolveRegion(RepairRegion &region)
+Result Par2Repairer::SolveRegion(RepairRegion &region, Processor *offeredto)
 {
   std::vector<u16> available;
   for (const auto &rp : recoverypacketmap)
     available.push_back((u16)rp.first);
 
-  const Result solved = erasuresolutions.Solve(region.present, available, processor.get(),
+  const Result solved = erasuresolutions.Solve(region.present, available, offeredto,
                                                observer, verbosity, errorlog, region.solution);
   if (solved != eSuccess)
     return solved;
+
+  // Any recovery blocks an earlier solution chose are replaced
+  region.inputblocks.resize((size_t)std::count(region.present.begin(), region.present.end(), true));
 
   // Add the recovery blocks used to the list of blocks that will be read
   for (u16 exponent : region.solution->exponents)
@@ -3920,6 +4043,23 @@ bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
   transferbuffer = AllocateBytes((size_t)chunksize * NUM_TRANSFER_BUFFERS);
   outputbuffer = AllocateBytes((size_t)chunksize);
 
+  if (observer && verbosity >= vbDebug)
+    observer->OnDetail(vbDebug, "[DEBUG] Process chunk size: " + std::to_string(chunksize));
+
+  if (transferbuffer == NULL || outputbuffer == NULL)
+  {
+    errorlog.Record(ecOutOfMemory, "Could not allocate the transfer buffers");
+    return false;
+  }
+
+  return true;
+}
+
+// Build the processor for chunks of the size AllocateBuffers chose
+bool Par2Repairer::BuildProcessor(size_t memorylimit, u32 outputcount)
+{
+  processor.reset();
+
   ProcessorConfig config;
   config.numthreads = totalthreads;
   config.memorylimit = memorylimit;
@@ -3934,20 +4074,11 @@ bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
     return false;
   }
 
-  erasuresolutions.Clear();
+  erasuresolutions.ForgetOffers();
 
   if (!processor->Init((size_t)chunksize, outputcount))
   {
     errorlog.Record(ecOutOfMemory, "The processor could not allocate its buffers");
-    return false;
-  }
-
-  if (observer && verbosity >= vbDebug)
-    observer->OnDetail(vbDebug, "[DEBUG] Process chunk size: " + std::to_string(chunksize));
-
-  if (transferbuffer == NULL || outputbuffer == NULL)
-  {
-    errorlog.Record(ecOutOfMemory, "Could not allocate the transfer buffers");
     return false;
   }
 
@@ -4041,7 +4172,7 @@ bool Par2Repairer::ProcessData(const RepairRegion &region, u64 blockoffset, size
       if (copyblock != copyblocks.end())
       {
         // Does this block need to be copied to the target file
-        if ((*copyblock)->IsSet())
+        if (0 != *copyblock && (*copyblock)->IsSet())
         {
           size_t wrote;
 
@@ -4090,7 +4221,7 @@ bool Par2Repairer::ProcessData(const RepairRegion &region, u64 blockoffset, size
       }
 
       // Does this block need to be copied
-      if ((*copyblock)->IsSet())
+      if (0 != *copyblock && (*copyblock)->IsSet())
       {
         // Are we reading from a new file?
         if (lastopenfile != (*inputblock)->GetDiskFile())
