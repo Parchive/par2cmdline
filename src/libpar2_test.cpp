@@ -1849,6 +1849,126 @@ int test21() {
   return failed;
 }
 
+// Where each recovery packet of a PAR2 file starts
+static std::vector<size_t> RecoveryPacketOffsets(const std::vector<char> &file) {
+  std::vector<size_t> offsets;
+  for (size_t i = 0; i + sizeof(PACKET_HEADER) <= file.size(); ++i) {
+    const PACKET_HEADER *header = (const PACKET_HEADER *)&file[i];
+    if (header->magic == packet_magic && header->type == recoveryblockpacket_type)
+      offsets.push_back(i);
+  }
+  return offsets;
+}
+
+// Damaged packets are passed over the same way whether their hashes are checked
+// one at a time, several at once, a few at a time within a small memory limit,
+// or through the search's buffer when a packet does not fit in the limit
+int test22() {
+  const char *const datafile = "libpar2_test22.data";
+  const char *const onefile = "libpar2_test22a.vol00+16.par2";
+  const char *const eightfile = "libpar2_test22b.vol04+2.par2";
+  const char *const leftovers[] = {datafile, "libpar2_test22a.par2", onefile, "libpar2_test22b.par2",
+                                   "libpar2_test22b.vol00+2.par2", "libpar2_test22b.vol02+2.par2",
+                                   eightfile, "libpar2_test22b.vol06+2.par2",
+                                   "libpar2_test22b.vol08+2.par2", "libpar2_test22b.vol10+2.par2",
+                                   "libpar2_test22b.vol12+2.par2", "libpar2_test22b.vol14+2.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    for (int i = 0; i < 20 * 131072; ++i)
+      data.put((char)(i * 7 + i / 512));
+  }
+
+  int failed = 0;
+
+  // One volume of 16 recovery packets, and the same blocks in eight volumes
+  const struct {const char *name; u32 files;} sets[] = {{"libpar2_test22a", 1}, {"libpar2_test22b", 8}};
+  for (const auto &set : sets) {
+    Par2Creator creator("");
+    creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+    creator.SetBlockSize(131072);
+    creator.SetRecoveryBlockCount(16);
+    creator.SetRecoveryFileScheme(scUniform, set.files);
+
+    if (!failed && creator.Create(set.name) != eSuccess) {
+      std::cerr << "creating " << set.name << " failed" << std::endl;
+      failed = 1;
+    }
+  }
+
+  std::vector<char> one, eight;
+  if (!failed) {
+    std::ifstream in(onefile, std::ifstream::binary);
+    one.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    std::ifstream in8(eightfile, std::ifstream::binary);
+    eight.assign(std::istreambuf_iterator<char>(in8), std::istreambuf_iterator<char>());
+  }
+
+  const std::vector<size_t> recovery = RecoveryPacketOffsets(one);
+  const std::vector<size_t> recovery8 = RecoveryPacketOffsets(eight);
+
+  if (!failed && (recovery.size() != 16 || recovery8.size() != 2)) {
+    std::cerr << "the volumes hold " << recovery.size() << " and " << recovery8.size()
+              << " recovery packets rather than 16 and 2" << std::endl;
+    failed = 1;
+  }
+
+  if (!failed) {
+    // A changed body, a length that reaches the packet after next, and a magic
+    // with a short length inside a body
+    one[recovery[3] + 100] ^= 0xff;
+
+    ((PACKET_HEADER *)&one[recovery[7]])->length = recovery[9] - recovery[7];
+
+    PACKET_HEADER fake = *(const PACKET_HEADER *)&one[recovery[11]];
+    fake.length = sizeof(PACKET_HEADER);
+    memcpy(&one[recovery[11] + 200], &fake, sizeof(fake));
+
+    eight[recovery8[1] + 100] ^= 0xff;
+
+    std::ofstream out(onefile, std::ofstream::out | std::ofstream::binary | std::ofstream::trunc);
+    out.write(one.data(), one.size());
+    std::ofstream out8(eightfile, std::ofstream::out | std::ofstream::binary | std::ofstream::trunc);
+    out8.write(eight.data(), eight.size());
+  }
+
+  // At 1 MiB the volume of the first set spans several windows, and each volume
+  // of the second, read eight at once, has less than a packet's room
+  const struct {u32 threads; u32 filethreads; size_t memory;} loads[] = {
+    {1, 1, 0}, {8, 1, 0}, {8, 1, 1048576}, {8, 8, 1048576}};
+
+  for (const auto &load : loads) {
+    for (size_t s = 0; s < 2 && !failed; ++s) {
+      const u32 expected = s == 0 ? 13 : 15;
+
+      Par2Verifier verifier("");
+      verifier.SetThreadCounts(load.threads, load.filethreads);
+      verifier.SetMemoryLimit(load.memory);
+
+      Par2SetInfo info;
+      const Result result = verifier.AddPar2File(std::string(sets[s].name) + ".par2");
+      if (result != eSuccess || !verifier.GetSetInfo(&info)) {
+        std::cerr << "loading " << sets[s].name << " at " << load.threads << " threads returned "
+                  << result << std::endl;
+        failed = 1;
+      } else if (info.recoveryblockcount != expected) {
+        std::cerr << "loading " << sets[s].name << " at " << load.threads << " threads, "
+                  << load.filethreads << " files and " << load.memory << " bytes found "
+                  << info.recoveryblockcount << " recovery blocks rather than " << expected << std::endl;
+        failed = 1;
+      }
+    }
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -1932,6 +2052,11 @@ int main() {
   }
   if (test21()) {
     std::cerr << "FAILED: test21" << std::endl;
+    return 1;
+  }
+
+  if (test22()) {
+    std::cerr << "FAILED: test22" << std::endl;
     return 1;
   }
 

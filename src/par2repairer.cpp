@@ -976,7 +976,7 @@ bool Par2Repairer::LoadPacketsFromFile(const std::string &filename, bool reread,
     observer->OnFile(phLoading, filename);
 
   ProgressMeter<u64> progress(file.filesize, phLoading, observer);
-  ReadPacketFile(file, progress);
+  ReadPacketFile(file, progress, CheckingPool(), scanmemorylimit);
 
   AddPacketFile(file);
 
@@ -1010,6 +1010,8 @@ void Par2Repairer::LoadPacketsFromFiles(const std::vector<std::string> &filename
     return;
 
   ProgressMeter<u64> progress(totalsize, phLoading, observer);
+  TaskPool *pool = CheckingPool();
+  const size_t budget = scanmemorylimit / FileThreads(files.size());
 
   std::mutex adding;
   size_t added = 0;
@@ -1018,7 +1020,7 @@ void Par2Repairer::LoadPacketsFromFiles(const std::vector<std::string> &filename
   {
     if (!IsCancelled() && OpenPacketFile(*file))
     {
-      ReadPacketFile(*file, progress);
+      ReadPacketFile(*file, progress, pool, budget);
       file->read = true;
     }
 
@@ -1082,7 +1084,13 @@ bool Par2Repairer::OpenPacketFile(PacketFile &file)
 
 // Read the packets with a correct hash from an opened PAR2 file. AddPacketFile
 // decides which set they belong to.
-void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress)
+//
+// Packets are found a window at a time, each assumed to end where its header
+// says, and a window is read in one go into at most budget bytes and checked
+// on the pool. Packets are kept in file order up to the first that fails, and
+// the search resumes one byte past it, reusing what was checked beyond it.
+void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress, TaskPool *pool,
+                                  size_t budget)
 {
   DiskFile *diskfile = file.diskfile;
   const u64 filesize = file.filesize;
@@ -1090,171 +1098,193 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
   // Bytes counted towards progress
   u64 counted = 0;
 
+  // Where the next packet is searched for from
+  u64 offset = 0;
+
   if (filesize > 0)
   {
-    // Allocate a buffer to read data into
-    // The buffer should be large enough to hold a whole
-    // critical packet (i.e. file verification, file description, main,
-    // and creator), but not necessarily a whole recovery packet.
-    size_t buffersize = (size_t)std::min((u64)1048576, filesize);
+    // What the search reads through, at most a quarter of the budget
+    const size_t buffersize = (size_t)std::min<u64>(filesize, std::min<u64>(1048576,
+                                                    std::max<u64>(65536, budget / 4)));
     std::unique_ptr<u8[]> buffer(new u8[buffersize]);
+    const PacketReader reader = {diskfile, filesize, buffer.get(), buffersize};
 
-    std::unique_ptr<MD5Stream> md5 = NewMD5Stream(backends);
+    const u64    windowbudget = budget > buffersize ? budget - buffersize : 0;
+    const size_t windowpackets = pool ? PACKET_WINDOW_PACKETS : 1;
+    const u64    threads = pool ? std::min<u64>(pool->ThreadCount(), PACKET_WINDOW_THREADS) : 0;
 
-    // Start at the beginning of the file
-    u64 offset = 0;
+    std::unique_ptr<u8[]> windowdata;
+    size_t windowcapacity = 0;
+    u64    windowstart = 0;
+    bool   inmemory = false;
 
-    // Continue as long as there is at least enough for the packet header
-    while (offset + sizeof(PACKET_HEADER) <= filesize)
+    std::vector<FoundPacket> window;
+    std::map<u64, FoundPacket> checked;
+
+    // The packet that did not fit in the last window, found by searching from
+    // followingfrom
+    FoundPacket following;
+    u64         followingfrom = 0;
+    bool        hasfollowing = false;
+
+    // The streams not in use, one taken for each packet checked
+    std::vector<std::unique_ptr<MD5Stream> > streams;
+    std::vector<MD5Stream*>                  idle;
+    std::mutex                               idlemutex;
+
+    auto check = [&](const size_t i)
     {
+      FoundPacket &found = window[i];
+      if (found.state != FoundPacket::unchecked)
+        return;
+
       if (IsCancelled())
+      {
+        found.state = FoundPacket::cancelled;
+        return;
+      }
+
+      MD5Stream *md5;
+      {
+        std::lock_guard<std::mutex> lock(idlemutex);
+
+        if (idle.empty())
+        {
+          streams.push_back(NewMD5Stream(backends));
+          idle.push_back(streams.back().get());
+        }
+
+        md5 = idle.back();
+        idle.pop_back();
+      }
+
+      reader.Check(found, inmemory ? &windowdata[(size_t)(found.offset - windowstart)] : 0, *md5);
+
+      std::lock_guard<std::mutex> lock(idlemutex);
+      idle.push_back(md5);
+    };
+
+    while (!file.cutshort)
+    {
+      if (offset + sizeof(PACKET_HEADER) <= filesize && IsCancelled())
       {
         file.cutshort = true;
         break;
       }
 
-      if (offset > counted)
+      window.clear();
+
+      const bool resume = hasfollowing && followingfrom == offset;
+      hasfollowing = false;
+
+      u64 next = offset;
+      u64 windowbytes = 0;
+      while (window.size() < windowpackets)
       {
+        FoundPacket found;
+        if (resume && window.empty())
+        {
+          found = std::move(following);
+        }
+        else
+        {
+          found.offset = next;
+          if (!reader.Find(found.offset, found.header))
+            break;
+        }
+
+        // Room for a few packets the size of the first for each thread
+        if (window.empty())
+        {
+          windowbytes = std::min<u64>(windowbudget, std::max<u64>(PACKET_WINDOW_MIN_SLOT, found.header.length)
+                                                    * threads * SCAN_BATCH_PER_THREAD);
+        }
+        else if (found.offset + found.header.length - window.front().offset > windowbytes)
+        {
+          following = std::move(found);
+          followingfrom = next;
+          hasfollowing = true;
+          break;
+        }
+
+        const auto earlier = checked.find(found.offset);
+        if (earlier != checked.end())
+        {
+          found = std::move(earlier->second);
+          checked.erase(earlier);
+        }
+
+        next = found.offset + found.header.length;
+        window.push_back(std::move(found));
+      }
+
+      if (window.empty())
+        break;
+
+      windowstart = window.front().offset;
+      const u64 span = next - windowstart;
+
+      inmemory = false;
+      if (pool && span <= windowbytes)
+      {
+        if (windowcapacity < span)
+        {
+          windowdata.reset();
+          windowdata.reset(new u8[(size_t)windowbytes]);
+          windowcapacity = (size_t)windowbytes;
+        }
+
+        inmemory = diskfile->Read(windowstart, windowdata.get(), (size_t)span);
+      }
+
+      // A window not in memory is checked here, through buffer
+      if (inmemory)
+      {
+        TaskPool::Batch batch;
+        pool->Submit(batch, 0, window.size(), check);
+        pool->Wait(batch);
+      }
+      else
+      {
+        for (size_t i = 0; i < window.size(); ++i)
+          check(i);
+      }
+
+      size_t kept = 0;
+      for (; kept < window.size(); ++kept)
+      {
+        FoundPacket &found = window[kept];
+
+        if (found.state == FoundPacket::cancelled || IsCancelled())
+        {
+          offset = found.offset;
+          file.cutshort = true;
+          break;
+        }
+
+        if (found.state == FoundPacket::invalid)
+        {
+          offset = found.offset + 1;
+          break;
+        }
+
+        LoadedPacket packet;
+        if (reader.Load(found, packet))
+          file.packets.push_back(std::move(packet));
+
+        offset = found.offset + found.header.length;
+
         progress.Add(offset - counted);
         counted = offset;
       }
 
-      // Attempt to read the next packet header
-      PACKET_HEADER header;
-      if (!diskfile->Read(offset, &header, sizeof(header)))
-        break;
-
-      // Does this look like it might be a packet
-      if (packet_magic != header.magic)
+      for (size_t i = kept + 1; i < window.size(); ++i)
       {
-        offset++;
-
-        // Is there still enough for at least a whole packet header
-        while (offset + sizeof(PACKET_HEADER) <= filesize)
-        {
-          // How much can we read into the buffer
-          size_t want = (size_t)std::min((u64)buffersize, filesize-offset);
-
-          // Fill the buffer
-          if (!diskfile->Read(offset, buffer.get(), want))
-          {
-            offset = filesize;
-            break;
-          }
-
-          // Scan the buffer for the magic value
-          u8 *current = buffer.get();
-          u8 *limit = &buffer[want-sizeof(PACKET_HEADER)];
-          while (current <= limit && packet_magic != ((PACKET_HEADER*)current)->magic)
-          {
-            current++;
-          }
-
-          // What file offset did we reach
-          offset += current-buffer.get();
-
-          // Did we find the magic
-          if (current <= limit)
-          {
-            memcpy(&header, current, sizeof(header));
-            break;
-          }
-        }
-
-        // Did we reach the end of the file
-        if (offset + sizeof(PACKET_HEADER) > filesize)
-        {
-          break;
-        }
+        FoundPacket &found = window[i];
+        if (found.state == FoundPacket::valid || found.state == FoundPacket::invalid)
+          checked.emplace(found.offset, std::move(found));
       }
-
-      // We have found the magic
-
-      // Check the packet length
-      if (sizeof(PACKET_HEADER) > header.length || // packet length is too small
-          0 != (header.length & 3) ||              // packet length is not a multiple of 4
-          filesize < offset + header.length)       // packet would extend beyond the end of the file
-      {
-        offset++;
-        continue;
-      }
-
-      // Compute the MD5 Hash of the packet
-      md5->Reset();
-      md5->Update(&header.setid, sizeof(header)-offsetof(PACKET_HEADER, setid));
-
-      // How much more do I need to read to get the whole packet
-      u64 current = offset+sizeof(PACKET_HEADER);
-      u64 limit = offset+header.length;
-      while (current < limit)
-      {
-        size_t want = (size_t)std::min((u64)buffersize, limit-current);
-
-        if (!diskfile->Read(current, buffer.get(), want))
-          break;
-
-        md5->Update(buffer.get(), want);
-
-        current += want;
-      }
-
-      // Did the whole packet get processed
-      if (current<limit)
-      {
-        offset++;
-        continue;
-      }
-
-      // Check the calculated packet hash against the value in the header
-      MD5Hash hash;
-      md5->Final(hash.hash);
-      if (hash != header.hash)
-      {
-        offset++;
-        continue;
-      }
-
-      // Load the packet if it is a type that we are interested in
-      LoadedPacket packet;
-      packet.setid = header.setid;
-
-      bool loaded = false;
-      if (recoveryblockpacket_type == header.type)
-      {
-        packet.recovery.reset(new RecoveryPacket);
-        loaded = packet.recovery->Load(diskfile, offset, header);
-      }
-      else if (fileverificationpacket_type == header.type)
-      {
-        packet.verification.reset(new VerificationPacket);
-        loaded = packet.verification->Load(diskfile, offset, header);
-      }
-      else if (filedescriptionpacket_type == header.type)
-      {
-        packet.description.reset(new DescriptionPacket);
-        loaded = packet.description->Load(diskfile, offset, header);
-      }
-      else if (mainpacket_type == header.type)
-      {
-        packet.main.reset(new MainPacket);
-        loaded = packet.main->Load(diskfile, offset, header);
-      }
-      else if (creatorpacket_type == header.type)
-      {
-        packet.creator.reset(new CreatorPacket);
-        loaded = packet.creator->Load(diskfile, offset, header);
-      }
-      else if (unicodefilenamepacket_type == header.type)
-      {
-        packet.unicodename.reset(new UnicodeFilenamePacket);
-        loaded = packet.unicodename->Load(diskfile, offset, header);
-      }
-
-      if (loaded)
-        file.packets.push_back(std::move(packet));
-
-      // Advance to the next packet
-      offset += header.length;
+      checked.erase(checked.begin(), checked.lower_bound(offset));
     }
 
     const u64 reached = file.cutshort ? offset : filesize;
@@ -1264,6 +1294,154 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
 
   // We have finished with the file for now
   diskfile->Close();
+}
+
+bool Par2Repairer::PacketReader::Find(u64 &offset, PACKET_HEADER &header) const
+{
+  // Continue as long as there is at least enough for the packet header
+  while (offset + sizeof(PACKET_HEADER) <= filesize)
+  {
+    // Attempt to read the next packet header
+    if (!diskfile->Read(offset, &header, sizeof(header)))
+      return false;
+
+    // Does this look like it might be a packet
+    if (packet_magic != header.magic)
+    {
+      offset++;
+
+      // Is there still enough for at least a whole packet header
+      while (offset + sizeof(PACKET_HEADER) <= filesize)
+      {
+        // How much can we read into the buffer
+        size_t want = (size_t)std::min((u64)buffersize, filesize-offset);
+
+        // Fill the buffer
+        if (!diskfile->Read(offset, buffer, want))
+          return false;
+
+        // Scan the buffer for the magic value
+        u8 *current = buffer;
+        u8 *limit = &buffer[want-sizeof(PACKET_HEADER)];
+        while (current <= limit && packet_magic != ((PACKET_HEADER*)current)->magic)
+        {
+          current++;
+        }
+
+        // What file offset did we reach
+        offset += current-buffer;
+
+        // Did we find the magic
+        if (current <= limit)
+        {
+          memcpy(&header, current, sizeof(header));
+          break;
+        }
+      }
+
+      // Did we reach the end of the file
+      if (offset + sizeof(PACKET_HEADER) > filesize)
+        return false;
+    }
+
+    // Check the packet length
+    if (sizeof(PACKET_HEADER) > header.length || // packet length is too small
+        0 != (header.length & 3) ||              // packet length is not a multiple of 4
+        filesize < offset + header.length)       // packet would extend beyond the end of the file
+    {
+      offset++;
+      continue;
+    }
+
+    return true;
+  }
+
+  return false;
+}
+
+void Par2Repairer::PacketReader::Check(FoundPacket &found, const u8 *data, MD5Stream &md5) const
+{
+  const u64 offset = found.offset;
+  const PACKET_HEADER &header = found.header;
+
+  // Compute the MD5 Hash of the packet
+  md5.Reset();
+  md5.Update(&header.setid, sizeof(header)-offsetof(PACKET_HEADER, setid));
+
+  // How much more do I need to read to get the whole packet
+  u64 current = offset+sizeof(PACKET_HEADER);
+  u64 limit = offset+header.length;
+
+  if (data)
+  {
+    md5.Update(data + sizeof(PACKET_HEADER), (size_t)(header.length - sizeof(PACKET_HEADER)));
+    current = limit;
+  }
+
+  while (current < limit)
+  {
+    size_t want = (size_t)std::min((u64)buffersize, limit-current);
+
+    if (!diskfile->Read(current, buffer, want))
+      break;
+
+    md5.Update(buffer, want);
+
+    current += want;
+  }
+
+  // Did the whole packet get processed
+  if (current<limit)
+  {
+    found.state = FoundPacket::invalid;
+    return;
+  }
+
+  // Check the calculated packet hash against the value in the header
+  MD5Hash hash;
+  md5.Final(hash.hash);
+  found.state = hash == header.hash ? FoundPacket::valid : FoundPacket::invalid;
+}
+
+bool Par2Repairer::PacketReader::Load(const FoundPacket &found, LoadedPacket &packet) const
+{
+  const u64 offset = found.offset;
+  PACKET_HEADER header = found.header;
+
+  packet.setid = header.setid;
+
+  if (recoveryblockpacket_type == header.type)
+  {
+    packet.recovery.reset(new RecoveryPacket);
+    return packet.recovery->Load(diskfile, offset, header);
+  }
+  else if (fileverificationpacket_type == header.type)
+  {
+    packet.verification.reset(new VerificationPacket);
+    return packet.verification->Load(diskfile, offset, header);
+  }
+  else if (filedescriptionpacket_type == header.type)
+  {
+    packet.description.reset(new DescriptionPacket);
+    return packet.description->Load(diskfile, offset, header);
+  }
+  else if (mainpacket_type == header.type)
+  {
+    packet.main.reset(new MainPacket);
+    return packet.main->Load(diskfile, offset, header);
+  }
+  else if (creatorpacket_type == header.type)
+  {
+    packet.creator.reset(new CreatorPacket);
+    return packet.creator->Load(diskfile, offset, header);
+  }
+  else if (unicodefilenamepacket_type == header.type)
+  {
+    packet.unicodename.reset(new UnicodeFilenamePacket);
+    return packet.unicodename->Load(diskfile, offset, header);
+  }
+
+  return false;
 }
 
 // Add the packets read from a PAR2 file to the set, and remember the file
@@ -3731,17 +3909,7 @@ void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
   // The blocks of a file are only checked where they are expected to be when
   // there are verification packets to check them against and more than one
   // thread to do it with, so otherwise nothing would ever be read into them
-  if (!blockverifiable || totalthreads < 2)
-  {
-    scanbuffers.Reset(0, 0);
-    return;
-  }
-
-  // Every file being read shares these threads to check its blocks with
-  if (!blockpool)
-    blockpool.reset(new TaskPool(totalthreads));
-
-  if (blockpool->ThreadCount() < 2)
+  if (!blockverifiable || 0 == CheckingPool())
   {
     scanbuffers.Reset(0, 0);
     return;
@@ -3759,6 +3927,18 @@ void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
   const u32 blocksperbatch = (u32)std::min<size_t>((size_t)workers * SCAN_BATCH_PER_THREAD, affordable);
 
   scanbuffers.Reset(2 * readers, (size_t)blocksperbatch * (size_t)blocksize);
+}
+
+// Every file being read shares these threads to check its blocks and packets with
+TaskPool* Par2Repairer::CheckingPool(void)
+{
+  if (totalthreads < 2)
+    return 0;
+
+  if (!blockpool)
+    blockpool.reset(new TaskPool(totalthreads));
+
+  return blockpool->ThreadCount() >= 2 ? blockpool.get() : 0;
 }
 
 // Allocate memory buffers for reading and writing data to disk.
