@@ -34,13 +34,13 @@ std::vector<DamageRegion> PlanDamagedRegions(u64                             blo
 
   for (const DamagedFile &file : files)
   {
-    for (const std::pair<u64, u64> &range : file.ranges)
+    for (const Par2ByteRange &range : file.ranges)
     {
-      const u64 start = range.first;
-      if (0 == range.second || start >= file.filesize)
+      const u64 start = range.offset;
+      if (0 == range.length || start >= file.filesize)
         continue;
 
-      const u64 end = range.second > file.filesize - start ? file.filesize : start + range.second;
+      const u64 end = range.length > file.filesize - start ? file.filesize : start + range.length;
 
       for (u64 blocknumber = start / blocksize; blocknumber <= (end - 1) / blocksize; blocknumber++)
       {

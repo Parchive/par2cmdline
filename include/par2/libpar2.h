@@ -209,6 +209,14 @@ typedef enum KnownBlock
 } KnownBlock;
 
 
+// A run of bytes in a file, for SetDamagedRanges
+struct Par2ByteRange
+{
+  u64 offset{};          // From the start of the file
+  u64 length{};
+};
+
+
 // How much detail of the work the observer is given through OnDetail, each
 // level taking in those below it
 typedef enum Verbosity
@@ -579,8 +587,7 @@ public:
 
   // Tell the repair which bytes of the named file are damaged, so that a block
   // damaged only in part costs a recovery block only where its damage lies.
-  // The name is the one the set records, as for SetKnownBlocks, and each range
-  // is an offset into the file followed by a length, in bytes.
+  // The name is the one the set records, as for SetKnownBlocks.
   //
   // A block the verify does not find, and which a range touches, is rebuilt
   // only within its ranges, and is read like a block that was found everywhere
@@ -609,11 +616,11 @@ public:
   // damaged than is, which only rebuilds those bytes as they were, but must not
   // say less. A repair forgets everything said here, other than one found not
   // possible.
-  bool SetDamagedRanges(const std::string &filename, const std::vector<std::pair<u64, u64> > &ranges);
+  bool SetDamagedRanges(const std::string &filename, const std::vector<Par2ByteRange> &ranges);
 
   // What SetDamagedRanges has been told and not since forgotten, by the name it
   // was given.
-  std::map<std::string, std::vector<std::pair<u64, u64> > > GetDamagedRanges(void) const;
+  std::map<std::string, std::vector<Par2ByteRange> > GetDamagedRanges(void) const;
 
   // Memory in bytes that the work may use for its buffers, the -m option, which
   // the command line takes in megabytes. Zero selects the default, an eighth of

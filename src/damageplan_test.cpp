@@ -50,7 +50,7 @@ static int Expect(const char *name, const std::vector<DamageRegion> &regions, co
   return 1;
 }
 
-static DamagedFile File(u32 firstblock, u64 filesize, std::vector<std::pair<u64, u64> > ranges) {
+static DamagedFile File(u32 firstblock, u64 filesize, std::vector<Par2ByteRange> ranges) {
   DamagedFile file;
   file.firstblock = firstblock;
   file.filesize = filesize;

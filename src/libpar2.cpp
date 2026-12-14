@@ -418,7 +418,7 @@ struct Par2Verifier::State
   std::vector<std::pair<std::string, bool> > par2files;
   std::set<std::string> scannedfiles;
   std::map<std::string, std::vector<KnownBlock> > knownblocks;
-  std::map<std::string, std::vector<std::pair<u64, u64> > > damagedranges;
+  std::map<std::string, std::vector<Par2ByteRange> > damagedranges;
   bool verified;
   bool scanned;
   bool repaired;
@@ -796,7 +796,7 @@ std::map<std::string, std::vector<KnownBlock> > Par2Verifier::GetKnownBlocks(voi
 }
 
 bool Par2Verifier::SetDamagedRanges(const std::string &filename,
-                                    const std::vector<std::pair<u64, u64> > &ranges)
+                                    const std::vector<Par2ByteRange> &ranges)
 {
   std::lock_guard<std::mutex> lock(state->workmutex);
 
@@ -811,7 +811,7 @@ bool Par2Verifier::SetDamagedRanges(const std::string &filename,
   return true;
 }
 
-std::map<std::string, std::vector<std::pair<u64, u64> > > Par2Verifier::GetDamagedRanges(void) const
+std::map<std::string, std::vector<Par2ByteRange> > Par2Verifier::GetDamagedRanges(void) const
 {
   std::lock_guard<std::mutex> lock(state->workmutex);
 

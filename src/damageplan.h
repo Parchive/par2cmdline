@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-#include <par2/types.h>
+#include <par2/libpar2.h>
 
 namespace par2
 {
@@ -33,7 +33,7 @@ struct DamagedFile
 {
   u32                                firstblock = 0; // Its block 0 among every source block
   u64                                filesize = 0;
-  std::vector<std::pair<u64, u64> >  ranges;         // Each an offset in the file and a length
+  std::vector<Par2ByteRange>         ranges;
 };
 
 // A byte range within every block, and which source blocks are erased in it
