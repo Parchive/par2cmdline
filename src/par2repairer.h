@@ -107,13 +107,13 @@ public:
   // describes it with a different number of blocks.
   bool SetKnownBlocks(const std::string &filename, const std::vector<KnownBlock> &blocks);
 
-  // Accept the caller's word on which bytes of the named file are damaged, each
-  // range an offset into the file and a length. A block the verify does not
-  // find is then rebuilt only within its ranges, when its file is repaired in
-  // place. An empty vector forgets what was said about the file.
+  // Accept the caller's word on which bytes of the named file are damaged. A
+  // block the verify does not find is then rebuilt only within its ranges,
+  // when its file is repaired in place. An empty vector forgets what was said
+  // about the file.
   //
   // False when the set is known and does not describe a file of that name.
-  bool SetDamagedRanges(const std::string &filename, const std::vector<std::pair<u64, u64> > &ranges);
+  bool SetDamagedRanges(const std::string &filename, const std::vector<Par2ByteRange> &ranges);
   void ForgetDamagedRanges(void) {damagedranges.clear();}
 
   // Whether a range the caller gave lies within the file
@@ -406,7 +406,7 @@ protected:
   std::map<std::string, std::vector<KnownBlock> > knownblocks;
 
   // Byte ranges the caller says are damaged, keyed by the name the set records
-  std::map<std::string, std::vector<std::pair<u64, u64> > > damagedranges;
+  std::map<std::string, std::vector<Par2ByteRange> > damagedranges;
 
   // The source files by the name each has on this system
   std::map<std::string, Par2RepairerSourceFile*> sourcefilesbyname;

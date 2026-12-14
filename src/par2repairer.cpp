@@ -834,7 +834,7 @@ bool Par2Repairer::SetKnownBlocks(const std::string &filename,
 
 // Accept the caller's word on which bytes of this file are damaged
 bool Par2Repairer::SetDamagedRanges(const std::string &filename,
-                                    const std::vector<std::pair<u64, u64> > &ranges)
+                                    const std::vector<Par2ByteRange> &ranges)
 {
   if (ranges.empty())
   {
@@ -858,8 +858,8 @@ bool Par2Repairer::HasDamagedRange(const Par2RepairerSourceFile *sourcefile) con
 
   const u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
   return std::any_of(dr->second.begin(), dr->second.end(),
-                     [filesize](const std::pair<u64, u64> &range) {
-                       return range.second > 0 && range.first < filesize;
+                     [filesize](const Par2ByteRange &range) {
+                       return range.length > 0 && range.offset < filesize;
                      });
 }
 

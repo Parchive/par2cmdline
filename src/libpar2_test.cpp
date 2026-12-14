@@ -2011,10 +2011,10 @@ struct RangedSet {
   }
 
   // Flip every byte of the ranges
-  void Damage(const std::vector<std::pair<u64, u64> > &damage) {
+  void Damage(const std::vector<Par2ByteRange> &damage) {
     std::fstream data(datafile, std::ios::binary | std::ios::in | std::ios::out);
     for (const auto &range : damage) {
-      for (u64 offset = range.first; offset < range.first + range.second; ++offset) {
+      for (u64 offset = range.offset; offset < range.offset + range.length; ++offset) {
         data.seekg(offset);
         const char byte = (char)data.get();
         data.seekp(offset);
@@ -2039,12 +2039,88 @@ struct RangedSet {
   std::string name;
   std::string datafile;
   std::vector<char> original;
-  std::vector<std::pair<u64, u64> > ranges;
+  std::vector<Par2ByteRange> ranges;
   Result created;
 };
 
+// Ranges in two files of 8 blocks, each with two blocks damaged at one offset,
+// repaired in place from two recovery blocks. The second file's blocks do not
+// start at block 0 of the set, so its ranges are placed by its own first block.
+static int RepairRangesInTwoFiles(const std::string &name) {
+  const std::vector<std::string> datafiles = {name + ".a", name + ".b"};
+  const std::vector<std::string> leftovers = {datafiles[0], datafiles[1], datafiles[0] + ".1", datafiles[1] + ".1",
+                                              name + ".par2", name + ".vol0+1.par2", name + ".vol1+1.par2"};
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  std::vector<std::vector<char> > originals(2);
+  for (size_t file = 0; file < 2; ++file) {
+    for (int i = 0; i < 8 * 4096; ++i)
+      originals[file].push_back((char)(i * 31 + i / 256 + i / 4099 + (int)file * 7));
+    std::ofstream data(datafiles[file], std::ofstream::out | std::ofstream::binary);
+    data.write(originals[file].data(), originals[file].size());
+  }
+
+  Result result = eSuccess;
+  for (u32 firstblock = 0; firstblock < 2 && result == eSuccess; ++firstblock) {
+    Par2Creator creator("");
+    creator.SetSourceFiles(datafiles);
+    creator.SetBlockSize(4096);
+    creator.SetRecoveryBlockCount(1);
+    creator.SetFirstRecoveryBlock(firstblock);
+
+    remove((name + ".par2").c_str());
+    result = creator.Create(name);
+  }
+
+  const std::vector<std::vector<Par2ByteRange> > ranges = {{{1 * 4096 + 100, 100}, {3 * 4096 + 100, 100}},
+                                                           {{2 * 4096 + 3000, 100}, {5 * 4096 + 3000, 100}}};
+  for (size_t file = 0; file < 2 && result == eSuccess; ++file) {
+    std::fstream data(datafiles[file], std::ios::binary | std::ios::in | std::ios::out);
+    for (const auto &range : ranges[file]) {
+      for (u64 offset = range.offset; offset < range.offset + range.length; ++offset) {
+        data.seekp(offset);
+        data.put((char)(originals[file][offset] ^ 0xff));
+      }
+    }
+  }
+
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  if (result == eSuccess)
+    result = verifier.AddPar2File(name + ".par2", true);
+  for (size_t file = 0; file < 2 && result == eSuccess; ++file) {
+    if (!verifier.SetDamagedRanges(datafiles[file], ranges[file]))
+      result = eLogicError;
+  }
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  int failed = 0;
+  if (result != eSuccess) {
+    std::cerr << "repairing two files with ranges returned " << result << std::endl;
+    failed = 1;
+  } else {
+    for (size_t file = 0; file < 2; ++file) {
+      std::ifstream data(datafiles[file], std::ifstream::in | std::ifstream::binary);
+      if (std::vector<char>((std::istreambuf_iterator<char>(data)), std::istreambuf_iterator<char>()) != originals[file]) {
+        std::cerr << "repairing two files with ranges did not restore " << datafiles[file] << std::endl;
+        failed = 1;
+      }
+    }
+  }
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  return failed;
+}
+
 // Three blocks each damaged in one short range are repaired in place from two
-// recovery blocks, which ordinary repair says are not enough
+// recovery blocks, which ordinary repair says are not enough, as are ranges in
+// a set of two files
 int test23() {
   RangedSet set("libpar2_test23");
   if (set.created != eSuccess) {
@@ -2109,6 +2185,9 @@ int test23() {
     std::cerr << "the repair with ranges did not report the 300 bytes it wrote" << std::endl;
     failed = 1;
   }
+
+  if (RepairRangesInTwoFiles("libpar2_test23b"))
+    failed = 1;
 
   return failed;
 }
