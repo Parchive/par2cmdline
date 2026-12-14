@@ -47,9 +47,8 @@ struct ErasureSolution
   ReedSolomon<Galois16> rs;
 };
 
-// The solutions for every erased set a repair has asked for, each solved once.
-// A solution the processor took for itself belongs to that processor, so they
-// are cleared whenever another is built.
+// The solutions for every erased set a repair has asked for, each solved once,
+// for one processor.
 class ErasureSolutions
 {
 public:

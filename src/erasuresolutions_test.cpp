@@ -219,7 +219,6 @@ int main() {
     std::cerr << "FAILED: test1" << std::endl;
     return 1;
   }
-
   if (test2()) {
     std::cerr << "FAILED: test2" << std::endl;
     return 1;

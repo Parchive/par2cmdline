@@ -465,7 +465,7 @@ protected:
   u32                       missingfilecount;        // How many files are completely missing
 
   std::vector<RepairRegion> regions;                 // What a repair works through, in order
-  ErasureSolutions          erasuresolutions;        // The matrix for each erased set, for the processor
+  ErasureSolutions          erasuresolutions;        // The matrix for each erased set, cleared when a processor is built
 
   ReedSolomon<Galois16>     rs;                      // Multiplies for the reference processor
 
