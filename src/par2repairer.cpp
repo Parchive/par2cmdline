@@ -91,6 +91,7 @@ Par2Repairer::Par2Repairer(const Backends &backends)
   extrafilesskipped = false;
   skipdata = false;
   skipleaway = 0;
+  inplacerepair = false;
   inplacewritten = false;
   anyvouched = false;
 
@@ -331,7 +332,7 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
 
 bool Par2Repairer::ExtraFilesNeeded(void) const
 {
-  if (recoverypacketmap.size() < missingblockcount)
+  if (recoverypacketmap.size() < RecoveryBlocksNeeded())
     return true;
 
   // A file missing under its own name or with nothing found may be among the
@@ -353,7 +354,7 @@ Result Par2Repairer::ScanOutcome(void)
 {
   UpdateVerificationResults();
 
-  if (recoverypacketmap.size() < missingblockcount)
+  if (recoverypacketmap.size() < RecoveryBlocksNeeded())
     return eRepairNotPossible;
 
   if (completefilecount < mainpacket->RecoverableFileCount())
@@ -799,6 +800,7 @@ bool Par2Repairer::GetVerifyResult(Par2VerifyResult *result) const
   result->availableblockcount = availableblockcount;
   result->missingblockcount = missingblockcount;
   result->recoveryblockcount = (u32)recoverypacketmap.size();
+  result->recoveryblocksneeded = RecoveryBlocksNeeded();
   result->extrafilesskipped = extrafilesskipped;
 
   return true;
@@ -3922,6 +3924,27 @@ std::vector<DamageRegion> Par2Repairer::DamagedRegionsFor(const std::set<DiskFil
   }
 
   return PlanDamagedRegions(blocksize, found, files);
+}
+
+// The recovery blocks a repair needs: the most blocks erased in any one region
+// of the files a repair in place would write into
+u32 Par2Repairer::RecoveryBlocksNeeded(void) const
+{
+  if (damagedranges.empty() || !inplacerepair || !blocksallocated)
+    return missingblockcount;
+
+  std::set<DiskFile*> inplace;
+  for (const auto &candidate : InPlaceCandidates())
+  {
+    if (candidate.refusal.empty())
+      inplace.insert(candidate.sourcefile->GetTargetFile());
+  }
+
+  u32 needed = 0;
+  for (const DamageRegion &region : DamagedRegionsFor(inplace))
+    needed = std::max(needed, (u32)std::count(region.present.begin(), region.present.end(), false));
+
+  return needed;
 }
 
 // Divide the blocks into the regions a repair works through, and work out
