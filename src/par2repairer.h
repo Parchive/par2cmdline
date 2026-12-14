@@ -322,16 +322,34 @@ protected:
   // target DataBlocks to them, and remember them for later verification.
   bool CreateTargetFiles(void);
 
-  // Work out which data blocks are available, which need to be copied
-  // directly to the output, and which need to be recreated, and compute
-  // the appropriate Reed Solomon matrix.
-  Result ComputeRSmatrix(void);
+  // A byte range within every block which is repaired as one, and the source
+  // blocks erased in it
+  struct RepairRegion
+  {
+    u64                     offset;
+    u64                     length;
+    std::vector<bool>       present;       // Whether each source block is read here or rebuilt
+    std::vector<DataBlock*> inputblocks;   // Which DataBlocks will be read from disk
+    std::vector<DataBlock*> copyblocks;    // Which DataBlocks will be copied back to disk
+    std::vector<DataBlock*> outputblocks;  // Which DataBlocks have to be calculated using RS
+    const ErasureSolution  *solution;      // How the output blocks are rebuilt
+  };
 
-  // Allocate memory buffers for reading and writing data to disk.
-  bool AllocateBuffers(size_t memorylimit);
+  // Divide the blocks into the regions a repair works through, and work out
+  // which blocks each reads, which it copies directly to the output, and which
+  // it rebuilds.
+  void PlanRegions(void);
+
+  // Solve the Reed Solomon matrix for a region, and add the recovery blocks it
+  // uses to those it reads.
+  Result SolveRegion(RepairRegion &region);
+
+  // Allocate memory buffers for reading and writing data to disk, for up to
+  // outputcount blocks rebuilt at once.
+  bool AllocateBuffers(size_t memorylimit, u32 outputcount);
 
   // Read source data, process it through the RS matrix and write it to disk.
-  bool ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress);
+  bool ProcessData(const RepairRegion &region, u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress);
 
   // Verify that all of the reconstructed target files are now correct
   bool VerifyTargetFiles(const std::string &basepath);
@@ -446,16 +464,14 @@ protected:
   u32                       damagedfilecount;        // How many files exist but are damaged
   u32                       missingfilecount;        // How many files are completely missing
 
-  std::vector<DataBlock*>   inputblocks;             // Which DataBlocks will be read from disk
-  std::vector<DataBlock*>   copyblocks;              // Which DataBlocks will copied back to disk
-  std::vector<DataBlock*>   outputblocks;            // Which DataBlocks have to calculated using RS
+  std::vector<RepairRegion> regions;                 // What a repair works through, in order
+  ErasureSolutions          erasuresolutions;        // The matrix for each erased set, for the processor
 
-  ReedSolomon<Galois16>     rs;                      // The Reed Solomon matrix.
+  ReedSolomon<Galois16>     rs;                      // Multiplies for the reference processor
 
   void                     *transferbuffer;          // Input blocks in flight (chunksize * NUM_TRANSFER_BUFFERS)
   void                     *outputbuffer;            // Buffer for writing DataBlocks (chunksize)
   std::unique_ptr<Processor> processor;              // Multiplies the input blocks by the RS matrix
-  bool                      ownfactors;              // Whether the processor solved the erasure itself
 };
 
 } // namespace par2
