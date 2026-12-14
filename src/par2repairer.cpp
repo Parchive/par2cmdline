@@ -518,7 +518,7 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
           return eFileIOError;
         }
 
-        // Advance to the need offset within each block
+        // Advance to the next offset within each block
         blockoffset += blocklength;
 
         // Stopping before the last chunk leaves every file partly written
