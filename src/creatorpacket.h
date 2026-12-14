@@ -38,7 +38,7 @@ public:
   ~CreatorPacket(void) {};
 
   // Create a creator packet for a specified set id hash value
-  bool Create(const MD5Hash &set_id_hash);
+  bool Create(const MD5Hash &set_id_hash, MD5Stream &md5);
 
   // Load a creator packet from a specified file
   bool Load(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);

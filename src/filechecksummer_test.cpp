@@ -109,7 +109,7 @@ static bool Walk(DiskFile &diskfile,
                  u64 jumpdistance,
                  std::vector<char> &window)
 {
-  FileCheckSummer checksummer(&diskfile, blocksize, windowtable);
+  FileCheckSummer checksummer(&diskfile, blocksize, windowtable, Backends());
   if (!checksummer.Start(startoffset))
   {
     std::cerr << "could not start at offset " << startoffset << std::endl;
@@ -198,8 +198,8 @@ static bool Slide(DiskFile &diskfile,
 {
   u64 stops = 0;
 
-  FileCheckSummer sliding(&diskfile, blocksize, windowtable);
-  FileCheckSummer stepping(&diskfile, blocksize, windowtable);
+  FileCheckSummer sliding(&diskfile, blocksize, windowtable, Backends());
+  FileCheckSummer stepping(&diskfile, blocksize, windowtable, Backends());
   if (!sliding.Start(startoffset) || !stepping.Start(startoffset))
   {
     std::cerr << "could not start at offset " << startoffset << std::endl;

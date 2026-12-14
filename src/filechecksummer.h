@@ -43,19 +43,20 @@ class FileHasher
 {
 public:
   // The first 16k is always hashed, the whole file only when asked for
-  explicit FileHasher(bool _wholefile = true);
+  explicit FileHasher(const Backends &backends, bool _wholefile = true);
 
   // Add the next part of the file
   void Update(u64 offset, const void *buffer, size_t length);
 
-  // Return the full file hash and the 16k file hash. The full hash is only
-  // set for a whole file hasher, or a file no larger than 16k.
-  void GetHashes(u64 filesize, MD5Hash &hashfull, MD5Hash &hash16k) const;
+  // Return the full file hash and the 16k file hash, once the whole file has
+  // been added. The full hash is only set for a whole file hasher, or a file
+  // smaller than 16k.
+  void GetHashes(u64 filesize, MD5Hash &hashfull, MD5Hash &hash16k);
 
 protected:
-  bool        wholefile;
-  MD5Context  contextfull;
-  MD5Context  context16k;
+  bool                       wholefile;
+  std::unique_ptr<MD5Stream> full;
+  std::unique_ptr<MD5Stream> first16k;
 };
 
 class FileCheckSummer
@@ -64,6 +65,7 @@ public:
   FileCheckSummer(DiskFile   *diskfile,
                   u64         blocksize,
                   const u32 (&windowtable)[256],
+                  const Backends &backends,
                   bool        computefilehashes = true);
   ~FileCheckSummer(void);
 
@@ -103,7 +105,7 @@ public:
   // Return the full file hash and the 16k file hash. The 16k hash needs the
   // file to have been read from its start, the full hash computefilehashes
   // as well.
-  void GetFileHashes(MD5Hash &hashfull, MD5Hash &hash16k) const;
+  void GetFileHashes(MD5Hash &hashfull, MD5Hash &hash16k);
 
   // Which disk file is this
   const DiskFile* GetDiskFile(void) const {return diskfile;}
@@ -155,6 +157,9 @@ protected:
   u64         hashoffset;
   u64         hashlength;
   MD5Hash     hashcache;
+
+  // Takes the hash of a block
+  std::unique_ptr<MD5Stream> md5;
 
 protected:
   // Fill the buffers with more data from disk

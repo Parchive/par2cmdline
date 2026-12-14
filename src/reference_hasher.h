@@ -31,7 +31,7 @@ public:
     : filesize(0)
     , blocklength(0)
     , fileoffset(0)
-    , filehasher(true)
+    , filehasher(Backends(), true)
   {
   }
 
@@ -40,7 +40,7 @@ public:
     filesize = _filesize;
     blocklength = _blocklength;
     fileoffset = 0;
-    filehasher = FileHasher(wholefile);
+    filehasher = FileHasher(Backends(), wholefile);
     results.clear();
 
     return blocklength > 0;

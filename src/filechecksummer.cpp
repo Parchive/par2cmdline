@@ -36,6 +36,7 @@ static char THIS_FILE[]=__FILE__;
 FileCheckSummer::FileCheckSummer(DiskFile   *_diskfile,
                                  u64         _blocksize,
                                  const u32 (&_windowtable)[256],
+                                 const Backends &backends,
                                  bool        _computefilehashes)
 : diskfile(_diskfile)
 , blocksize(_blocksize)
@@ -50,7 +51,7 @@ FileCheckSummer::FileCheckSummer(DiskFile   *_diskfile,
 , tailpointer(0)
 , readoffset(0)
 , checksum(0)
-, filehasher(_computefilehashes)
+, filehasher(backends, _computefilehashes)
 , candidatecount(0)
 , nextcandidate(0)
 , candidatefilter(0)
@@ -61,6 +62,7 @@ FileCheckSummer::FileCheckSummer(DiskFile   *_diskfile,
 , hashcached(false)
 , hashoffset(0)
 , hashlength(0)
+, md5(NewMD5Stream(backends))
 {
   buffer = new char[(size_t)blocksize*2];
 }
@@ -200,49 +202,25 @@ bool FileCheckSummer::Fill(bool longfill)
   return true;
 }
 
-FileHasher::FileHasher(bool _wholefile)
+FileHasher::FileHasher(const Backends &backends, bool _wholefile)
 : wholefile(_wholefile)
-, contextfull()
-, context16k()
+, full(NewMD5Stream(backends))
+, first16k(NewMD5Stream(backends))
 {
 }
 
 // Add the next part of the file
 void FileHasher::Update(u64 offset, const void *buffer, size_t length)
 {
-  // Are we already beyond the first 16k
-  if (offset >= 16384)
-  {
-    if (wholefile)
-      contextfull.Update(buffer, length);
-  }
-  // Would we reach the 16k mark
-  else if (offset+length >= 16384)
-  {
-    // Finish the 16k hash
-    size_t first = (size_t)(16384-offset);
-    context16k.Update(buffer, first);
+  if (offset < 16384)
+    first16k->Update(buffer, (size_t)std::min((u64)length, 16384-offset));
 
-    if (wholefile)
-    {
-      // Continue with the full hash
-      contextfull = context16k;
-
-      // Do we go beyond the 16k mark
-      if (offset+length > 16384)
-      {
-        contextfull.Update(&((const char*)buffer)[first], length-first);
-      }
-    }
-  }
-  else
-  {
-    context16k.Update(buffer, length);
-  }
+  if (wholefile)
+    full->Update(buffer, length);
 }
 
 // Return the full file hash and the 16k file hash
-void FileCheckSummer::GetFileHashes(MD5Hash &hashfull, MD5Hash &hash16k) const
+void FileCheckSummer::GetFileHashes(MD5Hash &hashfull, MD5Hash &hash16k)
 {
   assert(hashesvalid);
 
@@ -250,11 +228,10 @@ void FileCheckSummer::GetFileHashes(MD5Hash &hashfull, MD5Hash &hash16k) const
 }
 
 // Return the full file hash and the 16k file hash
-void FileHasher::GetHashes(u64 filesize, MD5Hash &hashfull, MD5Hash &hash16k) const
+void FileHasher::GetHashes(u64 filesize, MD5Hash &hashfull, MD5Hash &hash16k)
 {
   // Compute the hash of the first 16k
-  MD5Context context = context16k;
-  context.Final(hash16k);
+  hash16k = FinalMD5(*first16k);
 
   // Is the file smaller than 16k
   if (filesize < 16384)
@@ -265,8 +242,7 @@ void FileHasher::GetHashes(u64 filesize, MD5Hash &hashfull, MD5Hash &hash16k) co
   else if (wholefile)
   {
     // Compute the hash of the full file
-    context = contextfull;
-    context.Final(hashfull);
+    hashfull = FinalMD5(*full);
   }
 }
 
@@ -295,16 +271,16 @@ MD5Hash FileCheckSummer::ShortHash(u64 blocklength)
   if (hashcached && hashoffset == currentoffset && hashlength == blocklength)
     return hashcache;
 
-  MD5Context context;
-  context.Update(outpointer, (size_t)blocklength);
+  md5->Reset();
+  md5->Update(outpointer, (size_t)blocklength);
 
   if (blocksize > blocklength)
   {
-    context.Update((size_t)(blocksize-blocklength));
+    UpdateZeros(*md5, (size_t)(blocksize-blocklength));
   }
 
   // Get the hash value
-  context.Final(hashcache);
+  hashcache = FinalMD5(*md5);
   hashoffset = currentoffset;
   hashlength = blocklength;
   hashcached = true;

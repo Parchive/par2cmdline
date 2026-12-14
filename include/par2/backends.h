@@ -26,6 +26,7 @@
 
 #include <par2/processor.h>
 #include <par2/hasher.h>
+#include <par2/md5stream.h>
 #include <par2/types.h>
 
 namespace par2
@@ -48,11 +49,13 @@ struct HasherConfig
 };
 
 // The implementations an application supplies. A factory left empty selects the
-// one built into par2cmdline.
+// one built into par2cmdline, as does an md5stream factory which returns none.
+// The factories may be called from several threads at once.
 struct Backends
 {
   std::function<std::unique_ptr<Processor>(const ProcessorConfig &)> processor;
   std::function<std::unique_ptr<Hasher>(const HasherConfig &)>       hasher;
+  std::function<std::unique_ptr<MD5Stream>(void)>                    md5stream;
 };
 
 } // namespace par2

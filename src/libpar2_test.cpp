@@ -1721,6 +1721,134 @@ int test20() {
   return failed;
 }
 
+// Counts the bytes of the streams it hashes, and breaks each hash when asked to
+class CountingMD5Stream : public ReferenceMD5Stream
+{
+public:
+  CountingMD5Stream(std::atomic<u64> *_bytes, bool _corrupt) : bytes(_bytes), corrupt(_corrupt) {}
+  void Update(const void *data, size_t length) override
+  {
+    *bytes += length;
+    ReferenceMD5Stream::Update(data, length);
+  }
+  void Final(void *out) override
+  {
+    ReferenceMD5Stream::Final(out);
+    if (corrupt)
+      ((u8*)out)[0] ^= 1;
+  }
+private:
+  std::atomic<u64> *bytes;
+  bool corrupt;
+};
+
+// The packets of the PAR2 files are hashed by the MD5 stream the application
+// supplies, and those it says do not check out are not used. A factory which
+// returns none leaves them to the library.
+int test21() {
+  const char *const datafile = "libpar2_test21.data";
+  const char *const leftovers[] = {datafile, "libpar2_test21.par2",
+                                   "libpar2_test21.vol0+2.par2", "libpar2_test21.vol2+2.par2",
+                                   "libpar2_test21b.par2",
+                                   "libpar2_test21b.vol0+2.par2", "libpar2_test21b.vol2+2.par2"};
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    for (int i = 0; i < 20 * 4096; ++i)
+      data.put((char)(i * 7 + i / 256 + i / 4099));
+  }
+
+  int failed = 0;
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(4);
+  creator.SetRecoveryFileScheme(scUniform, 2);
+
+  Result result = creator.Create("libpar2_test21");
+  if (result != eSuccess) {
+    std::cerr << "creating the set returned " << result << std::endl;
+    failed = 1;
+  }
+
+  enum Stream { counting, corrupting, none };
+
+  for (Stream stream : {counting, corrupting, none}) {
+    if (failed)
+      break;
+
+    std::atomic<u64> bytes(0);
+
+    Backends backends;
+    backends.md5stream = [&bytes, stream]() {
+      return stream == none
+        ? std::unique_ptr<MD5Stream>()
+        : std::unique_ptr<MD5Stream>(new CountingMD5Stream(&bytes, stream == corrupting));
+    };
+
+    Par2Verifier verifier("", backends);
+    verifier.SetThreadCounts(2, 2);
+
+    Par2SetInfo info;
+    result = verifier.AddPar2File("libpar2_test21.par2");
+    const bool loaded = result == eSuccess && verifier.GetSetInfo(&info) && info.recoveryblockcount == 4;
+
+    if (stream != none && bytes < 4 * 4096) {
+      std::cerr << "the MD5 stream was given " << bytes << " bytes" << std::endl;
+      failed = 1;
+    } else if (stream != corrupting && !loaded) {
+      std::cerr << "loading with MD5 stream " << stream << " returned " << result << std::endl;
+      failed = 1;
+    } else if (stream == corrupting && (loaded || info.recoveryblockcount != 0)) {
+      std::cerr << "packets whose hash does not check out were used" << std::endl;
+      failed = 1;
+    }
+  }
+
+  // The packets of a set being created are hashed by it too
+  if (!failed) {
+    std::atomic<u64> bytes(0);
+
+    Backends backends;
+    backends.md5stream = [&bytes]() {
+      return std::unique_ptr<MD5Stream>(new CountingMD5Stream(&bytes, true));
+    };
+
+    Par2Creator broken("", backends);
+    broken.SetSourceFiles(std::vector<std::string>(1, datafile));
+    broken.SetBlockSize(4096);
+    broken.SetRecoveryBlockCount(4);
+    broken.SetRecoveryFileScheme(scUniform, 2);
+
+    result = broken.Create("libpar2_test21b");
+
+    Par2Verifier verifier("");
+    Par2SetInfo info;
+    const bool loaded = verifier.AddPar2File("libpar2_test21b.par2") == eSuccess
+                     && verifier.GetSetInfo(&info) && info.recoveryblockcount > 0;
+
+    if (result != eSuccess) {
+      std::cerr << "creating with the MD5 stream returned " << result << std::endl;
+      failed = 1;
+    } else if (bytes < 4 * 4096) {
+      std::cerr << "the MD5 stream was given " << bytes << " bytes while creating" << std::endl;
+      failed = 1;
+    } else if (loaded) {
+      std::cerr << "packets created with a broken MD5 stream checked out" << std::endl;
+      failed = 1;
+    }
+  }
+
+  for (const char *leftover : leftovers)
+    remove(leftover);
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -1800,6 +1928,10 @@ int main() {
   }
   if (test20()) {
     std::cerr << "FAILED: test20" << std::endl;
+    return 1;
+  }
+  if (test21()) {
+    std::cerr << "FAILED: test21" << std::endl;
     return 1;
   }
 

@@ -46,7 +46,8 @@ public:
   // Construct the main packet from the source file list and block size.
   // "sourcefiles" will be sorted base on their FileId value.
   bool Create(std::vector<Par2CreatorSourceFile*> &sourcefiles,
-              u64 _blocksize);
+              u64 _blocksize,
+              MD5Stream &md5);
 
   // Load a main packet from a specified file
   bool Load(DiskFile *diskfile, u64 offset, PACKET_HEADER &header);

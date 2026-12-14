@@ -32,7 +32,7 @@ static char THIS_FILE[]=__FILE__;
 
 // Construct the main packet from the source files and the block size
 
-bool MainPacket::Create(std::vector<Par2CreatorSourceFile*> &sourcefiles, u64 _blocksize)
+bool MainPacket::Create(std::vector<Par2CreatorSourceFile*> &sourcefiles, u64 _blocksize, MD5Stream &md5)
 {
   recoverablefilecount = totalfilecount =(u32)sourcefiles.size();
   blocksize = _blocksize;
@@ -68,14 +68,10 @@ bool MainPacket::Create(std::vector<Par2CreatorSourceFile*> &sourcefiles, u64 _b
   }
 
   // Compute the set_id_hash
-  MD5Context setidcontext;
-  setidcontext.Update(&packet->blocksize, packetlength - offsetof(MAINPACKET, blocksize));
-  setidcontext.Final(packet->header.setid);
+  packet->header.setid = MD5Of(md5, &packet->blocksize, packetlength - offsetof(MAINPACKET, blocksize));
 
   // Compute the packet_hash
-  MD5Context packetcontext;
-  packetcontext.Update(&packet->header.setid, packetlength - offsetof(MAINPACKET, header.setid));
-  packetcontext.Final(packet->header.hash);
+  packet->header.hash = MD5Of(md5, &packet->header.setid, packetlength - offsetof(MAINPACKET, header.setid));
 
   return true;
 }

@@ -36,7 +36,6 @@ class RecoveryPacket
 {
 public:
   RecoveryPacket(void);
-  ~RecoveryPacket(void);
 
 public:
   // Create a recovery packet for a specified file.
@@ -44,7 +43,8 @@ public:
               u64            offset,    // At what offset will the packet be stored
               u64            blocksize, // How much recovery data will it contain
               u32            exponent,  // What exponent value will be used
-              const MD5Hash &setid);    // What is the SetId
+              const MD5Hash &setid,     // What is the SetId
+              std::unique_ptr<MD5Stream> md5); // Takes the packet hash
   // Write some data to the recovery data block and update the recovery packet.
   bool WriteData(u64         position,  // Relative position within the data block
                  size_t      size,      // Size of data to write to block
@@ -75,7 +75,7 @@ protected:
 
   RECOVERYBLOCKPACKET packet;         // The packet (excluding the actual recovery data)
 
-  MD5Context         *packetcontext;  // MD5 Context used to compute the packet hash
+  std::unique_ptr<MD5Stream> md5;     // Takes the packet hash
 
   DataBlock           datablock;      // The recovery data block.
 };

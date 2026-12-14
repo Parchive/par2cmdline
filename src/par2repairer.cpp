@@ -1099,6 +1099,8 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
     size_t buffersize = (size_t)std::min((u64)1048576, filesize);
     std::unique_ptr<u8[]> buffer(new u8[buffersize]);
 
+    std::unique_ptr<MD5Stream> md5 = NewMD5Stream(backends);
+
     // Start at the beginning of the file
     u64 offset = 0;
 
@@ -1178,8 +1180,8 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
       }
 
       // Compute the MD5 Hash of the packet
-      MD5Context context;
-      context.Update(&header.setid, sizeof(header)-offsetof(PACKET_HEADER, setid));
+      md5->Reset();
+      md5->Update(&header.setid, sizeof(header)-offsetof(PACKET_HEADER, setid));
 
       // How much more do I need to read to get the whole packet
       u64 current = offset+sizeof(PACKET_HEADER);
@@ -1191,7 +1193,7 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
         if (!diskfile->Read(current, buffer.get(), want))
           break;
 
-        context.Update(buffer.get(), want);
+        md5->Update(buffer.get(), want);
 
         current += want;
       }
@@ -1205,7 +1207,7 @@ void Par2Repairer::ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress
 
       // Check the calculated packet hash against the value in the header
       MD5Hash hash;
-      context.Final(hash);
+      md5->Final(hash.hash);
       if (hash != header.hash)
       {
         offset++;
@@ -2297,7 +2299,7 @@ bool Par2Repairer::MatchDataFile(DiskFile *diskfile, Par2RepairerSourceFile *&so
 
       u64 offset = 0;
 
-      MD5Context context;
+      FileHasher filehasher(backends);
 
       while (offset < filesize)
       {
@@ -2309,40 +2311,14 @@ bool Par2Repairer::MatchDataFile(DiskFile *diskfile, Par2RepairerSourceFile *&so
           return false;
         }
 
-        // Will the newly read data reach the 16k boundary
-        if (offset < 16384 && offset + want >= 16384)
-        {
-          context.Update(buffer, (size_t)(16384-offset));
-
-          // Compute the 16k hash
-          MD5Context temp = context;
-          temp.Final(hash16k);
-
-          // Is there more data
-          if (offset + want > 16384)
-          {
-            context.Update(&buffer[16384-offset], (size_t)(offset+want)-16384);
-          }
-        }
-        else
-        {
-          context.Update(buffer, want);
-        }
+        filehasher.Update(offset, buffer, want);
 
         offset += want;
       }
 
       delete [] buffer;
 
-      // Compute the file hash
-      context.Final(hashfull);
-
-      // If we did not have 16k of data, then the 16k hash
-      // is the same as the full hash
-      if (filesize < 16384)
-      {
-        hash16k = hashfull;
-      }
+      filehasher.GetHashes(filesize, hashfull, hash16k);
     }
 
     // Remember which file we wanted to match
@@ -2451,7 +2427,7 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
     std::atomic<u32> &count;
   } active(activereaders);
 
-  FileHasher filehasher(fullhash);
+  FileHasher filehasher(backends, fullhash);
 
   const size_t slots = scanbuffers.Count();
   const u32    batchblocks = (u32)(scanbuffers.Size() / blocksize);
@@ -2724,8 +2700,7 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
     // which have no verification packet.
     if (!unverifiablesourcefiles.empty())
     {
-      MD5Context context;
-      context.Final(hash16k);
+      hash16k = FinalMD5(*NewMD5Stream(backends));
       hashfull = hash16k;
     }
 
@@ -2869,7 +2844,7 @@ bool Par2Repairer::ScanDataFile(DiskFile                *diskfile,    // [in]
   filehashes = filehashes || wholefilesearched;
 
   // Create the checksummer for the file
-  FileCheckSummer filechecksummer(diskfile, blocksize, windowtable, computefilehashes);
+  FileCheckSummer filechecksummer(diskfile, blocksize, windowtable, backends, computefilehashes);
 
   // How far will we scan the file (1 byte at a time)
   // before skipping ahead looking for the next block
@@ -4174,7 +4149,7 @@ bool Par2Repairer::VerifyInPlaceFile(Par2RepairerSourceFile *sourcefile, Progres
       return false;
     }
 
-    FileHasher filehasher(false);
+    FileHasher filehasher(backends, false);
     filehasher.Update(0, head.data(), head.size());
 
     MD5Hash hashfull;

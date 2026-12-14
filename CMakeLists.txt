@@ -143,6 +143,7 @@ set(PAR2_PUBLIC_HEADERS
   include/par2/backends.h
   include/par2/hasher.h
   include/par2/libpar2.h
+  include/par2/md5stream.h
   include/par2/processor.h
   include/par2/types.h
 )
@@ -170,6 +171,7 @@ add_library(libpar2 STATIC
   src/bufferpool.h
   src/taskpool.h
   src/reference_hasher.h
+  src/reference_md5stream.h
   src/reference_processor.h
   src/progressmeter.h
   src/recoverypacket.cpp src/recoverypacket.h
