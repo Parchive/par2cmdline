@@ -38,6 +38,7 @@ public:
     , numthreads(numthreads)
     , runner()
     , maxlength(0)
+    , stride(0)
     , outputcount(0)
     , currentlength(0)
     , outputbuffer(0)
@@ -68,9 +69,10 @@ public:
     delete [] outputbuffer;
 
     maxlength = _maxlength;
+    stride = (_maxlength + 3) & ~(size_t)3;
     outputcount = _outputcount;
     currentlength = _maxlength;
-    outputbuffer = new u8[maxlength * outputcount];
+    outputbuffer = new u8[stride * outputcount];
 
     runner.reset(new ParallelRunner(std::min(numthreads, outputcount)));
 
@@ -84,7 +86,7 @@ public:
 
   void ResetOutput(void)
   {
-    memset(outputbuffer, 0, maxlength * outputcount);
+    memset(outputbuffer, 0, stride * outputcount);
   }
 
   void WaitForAdd(void)
@@ -117,12 +119,12 @@ public:
 
   const void *PeekOutput(u32 index)
   {
-    return &outputbuffer[maxlength * index];
+    return &outputbuffer[stride * index];
   }
 
   bool GetOutput(u32 index, void *out)
   {
-    memcpy(out, &outputbuffer[maxlength * index], currentlength);
+    memcpy(out, &outputbuffer[stride * index], currentlength);
     return true;
   }
 
@@ -149,7 +151,7 @@ private:
   {
     runner->Run(0, outputcount, [&](size_t outputindex)
     {
-      rs.MultiplyAdd(factors[outputindex], length, data, &outputbuffer[maxlength * outputindex]);
+      rs.MultiplyAdd(factors[outputindex], length, data, &outputbuffer[stride * outputindex]);
     });
   }
 
@@ -202,6 +204,7 @@ private:
   u32 numthreads;
   std::unique_ptr<ParallelRunner> runner;
   size_t maxlength;
+  size_t stride;                 // Bytes from one output block to the next, in whole words of the multiply
   u32 outputcount;
   size_t currentlength;
   u8 *outputbuffer;

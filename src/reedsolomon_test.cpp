@@ -18,7 +18,9 @@
 //  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 
+#include <cstring>
 #include <iostream>
+#include <memory>
 #include <stdlib.h>
 
 #include "libpar2internal.h"
@@ -617,6 +619,32 @@ int test7() {
   return recover_with_exponents<3, 3>(exponents, missing);
 }
 
+// Three words held in a buffer of exactly their length are each multiplied by
+// the factor and added to the output.
+int test8() {
+  ReedSolomon<Galois16> rs;
+  const u16 factor = 0x1234;
+  const u16 words[3] = {0x0001, 0xbeef, 0x8000};
+  const u16 before[4] = {0x5555, 0x0f0f, 0xffff, 0x7777};
+
+  std::unique_ptr<u8[]> input(new u8[sizeof(words)]);
+  memcpy(input.get(), words, sizeof(words));
+  u16 output[4];
+  memcpy(output, before, sizeof(before));
+
+  rs.MultiplyAdd(factor, sizeof(words), input.get(), output);
+
+  for (int i = 0; i < 3; ++i) {
+    const u16 expected = before[i] ^ (Galois16(factor) * Galois16(words[i])).Value();
+    if (output[i] != expected) {
+      std::cerr << "word " << i << " came out " << output[i] << ", not " << expected << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1<Galois8,u8>()) {
     std::cerr << "FAILED: test1(8)" << std::endl;
@@ -668,6 +696,11 @@ int main() {
 
   if (test7()) {
     std::cerr << "FAILED: test7" << std::endl;
+    return 1;
+  }
+
+  if (test8()) {
+    std::cerr << "FAILED: test8" << std::endl;
     return 1;
   }
 
