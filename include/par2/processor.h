@@ -55,6 +55,13 @@ namespace par2
 //     for each output block:
 //       PeekOutput, and GetOutput where it gives nothing
 //
+// Creating, or repairing without damaged ranges, builds one implementation. A
+// repair of damaged ranges builds one for each region of the blocks it
+// rebuilds, each with its own erasures and number of output blocks, and works
+// through them together from one thread: each chunk of a source block is read
+// once and submitted to every region it is present in, cut to the part of the
+// chunk the region covers, so the data submitted has no particular alignment.
+//
 // Only the methods declared pure need implementing. The three carrying a body
 // are chances to do less work, and an implementation which overrides none of
 // them is correct.
