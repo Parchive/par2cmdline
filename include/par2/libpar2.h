@@ -582,8 +582,10 @@ public:
   // to check the name against and it is taken as given.
   //
   // The blocks are trusted without being verified. A block said to be present
-  // which is not intact will silently produce incorrect output, and one said
-  // to be missing which is intact costs a recovery block to rebuild. A repair
+  // which is not intact goes unnoticed when nothing is repaired. Otherwise it
+  // produces incorrect output, which the read-back after the repair finds as
+  // eRepairFailed (see Repair); with verifyafter off nothing does. One said to
+  // be missing which is intact costs a recovery block to rebuild. A repair
   // forgets everything said here, since the files it describes may be
   // rewritten.
   bool SetKnownBlocks(const std::string &filename, const std::vector<KnownBlock> &blocks);
@@ -776,6 +778,13 @@ public:
   // result is eSuccess unless something went wrong along the way, and
   // GetVerifyResult still describes the state before the repair, except that
   // the files renamed into place are counted as complete.
+  //
+  // When blocks were vouched for through SetKnownBlocks, or damage reported
+  // through SetDamagedRanges, eRepairFailed most likely means that something
+  // said there was wrong. Both are forgotten by the repair. Verifying again
+  // and repairing works from what the files hold. Alternatively, check each
+  // block against the MD5 GetBlockChecksums gives, vouch again for those which
+  // match, and leave the rest kbUnknown without their ranges.
   Result Repair(const bool verifyafter = true);
 
   // Why the last call failed, refining the Result it returned. See ErrorCode
