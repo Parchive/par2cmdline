@@ -622,10 +622,21 @@ public:
   // recoveryblocksneeded only when a file it counted as repaired in place
   // turns out not to be, as when it cannot be opened for writing.
   //
-  // The ranges are trusted without being verified. They may say more is
-  // damaged than is, which only rebuilds those bytes as they were, but must not
-  // say less. A repair forgets everything said here, other than one found not
-  // possible.
+  // The ranges are trusted without being verified, as the blocks given to
+  // SetKnownBlocks are. They may say more is damaged than is, which only
+  // rebuilds those bytes as they were, but must not say less. Damage no range
+  // names, in a block a range touches, is read as if it were intact, so it
+  // stays in the file, and the blocks rebuilt at the same offsets within a
+  // block come out wrong there, those bytes that ranges said were damaged and
+  // were not included. A repair which reads
+  // back what it wrote, as Repair does by default, finds this and returns
+  // eRepairFailed; with verifyafter off nothing does. The caller can then
+  // check each block against the MD5 GetBlockChecksums gives, and repair again
+  // with those which do not match left kbUnknown and without their ranges. A
+  // caller able to check the bytes it holds before reporting ranges, as a
+  // downloader can each article against its own CRC32, avoids this.
+  //
+  // A repair forgets everything said here, other than one found not possible.
   bool SetDamagedRanges(const std::string &filename, const std::vector<Par2ByteRange> &ranges);
 
   // What SetDamagedRanges has been told and not since forgotten, by the name it

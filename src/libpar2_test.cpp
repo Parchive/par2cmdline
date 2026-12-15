@@ -2514,6 +2514,79 @@ int test28() {
   return failed;
 }
 
+// Damage under-reported in a block with ranges is read as intact, so the block
+// rebuilt at the same offset comes out wrong too: the read-back reports the
+// repair as failed, the MD5s find the two wrong blocks, and a second repair
+// which vouches only for the rest and leaves those two kbUnknown restores the
+// file from the same two recovery blocks
+int test29() {
+  RangedSet set("libpar2_test29");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  set.Damage(set.ranges);
+  set.Damage({{1 * 4096 + 3050, 1}});
+
+  std::vector<KnownBlock> known;
+  {
+    Par2Verifier verifier("");
+    verifier.SetInPlaceRepair(true);
+    Result result = set.Add(verifier, 2);
+    if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+      result = eLogicError;
+    if (result == eSuccess || result == eRepairNotPossible)
+      result = verifier.Verify();
+    if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+      result = verifier.Repair();
+
+    if (result != eRepairFailed) {
+      std::cerr << "repairing with under-reported ranges returned " << result << std::endl;
+      return 1;
+    }
+
+    std::vector<u32> crcs;
+    std::vector<std::array<u8, 16> > md5s;
+    if (!verifier.GetBlockChecksums(set.datafile, &crcs, &md5s) || md5s.size() != 8) {
+      std::cerr << "GetBlockChecksums did not give the 8 MD5s" << std::endl;
+      return 1;
+    }
+
+    const std::vector<char> written = set.Read();
+    for (size_t block = 0; block < md5s.size(); ++block)
+      known.push_back(md5s[block] == BlockMD5(written, block * 4096, 4096) ? kbPresent : kbUnknown);
+  }
+
+  const std::vector<KnownBlock> expected = {kbPresent, kbUnknown, kbPresent, kbPresent,
+                                            kbPresent, kbUnknown, kbPresent, kbPresent};
+  if (known != expected) {
+    std::cerr << "the MD5s did not find blocks 1 and 5 wrong after the failed repair" << std::endl;
+    return 1;
+  }
+
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  Result result = set.Add(verifier, 2);
+  if (result == eSuccess && !verifier.SetKnownBlocks(set.datafile, known))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible)
+    result = verifier.Repair();
+
+  if (result != eSuccess) {
+    std::cerr << "repairing again with blocks 1 and 5 kbUnknown returned " << result << std::endl;
+    return 1;
+  }
+  if (set.Read() != set.original) {
+    std::cerr << "repairing again did not restore the original" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2632,6 +2705,11 @@ int main() {
 
   if (test28()) {
     std::cerr << "FAILED: test28" << std::endl;
+    return 1;
+  }
+
+  if (test29()) {
+    std::cerr << "FAILED: test29" << std::endl;
     return 1;
   }
 
