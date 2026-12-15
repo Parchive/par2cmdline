@@ -2435,6 +2435,229 @@ int test27() {
   return 0;
 }
 
+// A reference processor which counts how often it is built, and declines
+// Restart
+class CountingProcessor : public Processor
+{
+public:
+  CountingProcessor(u32 threads, u32 *built) : rs(), inner(rs, threads) {++*built;}
+
+  bool Init(size_t maxlength, u32 outputcount) override {return inner.Init(maxlength, outputcount);}
+  void SetChunkLength(size_t length) override {inner.SetChunkLength(length);}
+  void ResetOutput(void) override {inner.ResetOutput();}
+  void WaitForAdd(void) override {inner.WaitForAdd();}
+  std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
+  {
+    return inner.AddInput(data, length, inputindex, factors);
+  }
+  void EndInput(void) override {inner.EndInput();}
+  bool GetOutput(u32 index, void *out) override {return inner.GetOutput(index, out);}
+
+protected:
+  ReedSolomon<Galois16> rs;
+  ReferenceProcessor inner;
+};
+
+// A counting processor which counts the calls to Restart, and takes every new
+// pass the reference one takes
+class RestartingProcessor : public CountingProcessor
+{
+public:
+  RestartingProcessor(u32 threads, u32 *built, u32 *restarted)
+    : CountingProcessor(threads, built), restarted(restarted) {}
+
+  bool Restart(size_t maxlength, u32 outputcount) override
+  {
+    ++*restarted;
+    return inner.Restart(maxlength, outputcount);
+  }
+
+private:
+  u32 *restarted;
+};
+
+// A restarting processor which solves the erasures it is offered itself, once
+// for each erased set, and counts the offers and the sets it solved
+class SolvingProcessor : public RestartingProcessor
+{
+public:
+  SolvingProcessor(u32 threads, u32 *built, u32 *restarted, u32 *offered, u32 *solved)
+    : RestartingProcessor(threads, built, restarted), offered(offered), solved(solved) {}
+
+  bool Init(size_t maxlength, u32 _outputcount) override
+  {
+    outputcount = _outputcount;
+    columns.clear();
+    return RestartingProcessor::Init(maxlength, _outputcount);
+  }
+
+  bool Restart(size_t maxlength, u32 _outputcount) override
+  {
+    outputcount = _outputcount;
+    columns.clear();
+    return RestartingProcessor::Restart(maxlength, _outputcount);
+  }
+
+  bool OfferErasures(const std::vector<bool> &present, std::vector<u16> &exponents) override
+  {
+    ++*offered;
+    std::unique_ptr<ReedSolomon<Galois16> > &solver = solvers[present];
+    if (!solver) {
+      solver.reset(new ReedSolomon<Galois16>());
+      if (!solver->SetInput(present))
+        return false;
+      for (u16 exponent : exponents)
+        solver->SetOutput(true, exponent);
+      if (!solver->Compute(0))
+        return false;
+      ++*solved;
+    }
+    exponents = solver->UsedExponents();
+    current = solver.get();
+    columns.clear();
+    return true;
+  }
+
+  std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
+  {
+    if (!factors) {
+      std::vector<u16> &column = columns[inputindex];
+      if (column.empty()) {
+        for (u32 output = 0; output < outputcount; output++)
+          column.push_back(current->GetFactor(inputindex, output));
+      }
+      factors = column.data();
+    }
+    return RestartingProcessor::AddInput(data, length, inputindex, factors);
+  }
+
+private:
+  u32 *offered;
+  u32 *solved;
+  u32 outputcount = 0;
+  std::map<std::vector<bool>, std::unique_ptr<ReedSolomon<Galois16> > > solvers;
+  const ReedSolomon<Galois16> *current = 0;
+  std::map<u32, std::vector<u16> > columns;
+};
+
+// A repair of four damaged regions builds a processor which keeps the hook's
+// default once for each of them, and once more to be offered the first region's
+// erasures before any is rebuilt, and one which takes new passes once, giving it
+// a pass for each region both then and while rebuilding, and both repair the
+// file. An ordinary repair builds either once and starts no new pass. With a
+// processor which solves its own erasures par2 solves none of them, and the
+// processor solves each of the four erased sets once though it is offered each
+// of them twice.
+int test28() {
+  RangedSet set("libpar2_test28");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  const std::vector<Par2ByteRange> wholeblock = {{2 * 4096, 4096}};
+
+  struct Case {
+    const char *name;
+    bool reused;
+    bool ranges;
+    u32 built;
+    u32 restarted;
+  };
+  const Case cases[] = {
+    {"a processor declining Restart with ranges", false, true, 5, 0},
+    {"a restarting processor with ranges", true, true, 1, 7},
+    {"a processor declining Restart without ranges", false, false, 1, 0},
+    {"a restarting processor without ranges", true, false, 1, 0},
+  };
+
+  for (const Case &test : cases) {
+    const std::vector<Par2ByteRange> &damage = test.ranges ? set.ranges : wholeblock;
+    set.Damage(damage);
+
+    u32 built = 0;
+    u32 restarted = 0;
+
+    Backends backends;
+    backends.processor = [&test, &built, &restarted](const ProcessorConfig &config) {
+      return test.reused
+        ? std::unique_ptr<Processor>(new RestartingProcessor(config.numthreads, &built, &restarted))
+        : std::unique_ptr<Processor>(new CountingProcessor(config.numthreads, &built));
+    };
+
+    Par2Verifier verifier("", backends);
+    verifier.SetInPlaceRepair(true);
+    Result result = set.Add(verifier, test.ranges ? 2 : 1);
+    if (result == eSuccess && test.ranges && !verifier.SetDamagedRanges(set.datafile, damage))
+      result = eLogicError;
+    if (result == eSuccess || result == eRepairNotPossible)
+      result = verifier.Verify();
+    if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+      result = verifier.Repair();
+
+    if (result != eSuccess) {
+      std::cerr << "repairing with " << test.name << " returned " << result << std::endl;
+      return 1;
+    }
+    if (set.Read() != set.original) {
+      std::cerr << "repairing with " << test.name << " did not restore the original" << std::endl;
+      return 1;
+    }
+    if (built != test.built || restarted != test.restarted) {
+      std::cerr << "repairing with " << test.name << " built " << built << " processors and restarted "
+                << restarted << ", not " << test.built << " and " << test.restarted << std::endl;
+      return 1;
+    }
+  }
+
+  class Solving : public Par2Observer
+  {
+  public:
+    void OnProgress(Phase phase, u32) override
+    {
+      if (phase == phConstructing || phase == phSolving)
+        reports++;
+    }
+    u32 reports = 0;
+  };
+
+  set.Damage(set.ranges);
+
+  u32 built = 0, restarted = 0, offered = 0, solved = 0;
+  Backends backends;
+  backends.processor = [&](const ProcessorConfig &config) {
+    return std::unique_ptr<Processor>(new SolvingProcessor(config.numthreads, &built, &restarted, &offered, &solved));
+  };
+
+  Solving solving;
+  Par2Verifier verifier("", backends);
+  verifier.SetInPlaceRepair(true);
+  verifier.SetObserver(&solving);
+  Result result = set.Add(verifier, 2);
+  if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  if (result != eSuccess || set.Read() != set.original) {
+    std::cerr << "repairing with a processor solving its own erasures returned " << result << std::endl;
+    return 1;
+  }
+  if (solving.reports != 0) {
+    std::cerr << "par2 solved erasures the processor had solved" << std::endl;
+    return 1;
+  }
+  if (built != 1 || offered != 8 || solved != 4) {
+    std::cerr << "the processor was built " << built << " times, offered " << offered << " erasures and solved "
+              << solved << ", not 1, 8 and 4" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2548,6 +2771,11 @@ int main() {
 
   if (test27()) {
     std::cerr << "FAILED: test27" << std::endl;
+    return 1;
+  }
+
+  if (test28()) {
+    std::cerr << "FAILED: test28" << std::endl;
     return 1;
   }
 

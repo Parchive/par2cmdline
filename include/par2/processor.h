@@ -39,23 +39,32 @@ namespace par2
 // endian, which is the layout they have on disk. The values belong to GF(2^16)
 // with the generator 0x1100B.
 //
-// The work is done in chunks of up to the length Init is given, one pass over
-// every input block for each chunk:
+// The work is done in passes, and within a pass in chunks of up to the length
+// Init or Restart gave it, one round of every input block for each chunk.
+// Creating, or repairing without damaged ranges, makes a single pass. A repair
+// of damaged ranges makes one for each region of the blocks it rebuilds, each
+// with its own erasures and number of output blocks:
 //
-//   Init
-//   OfferErasures                        repairing only
-//   for each chunk:
-//     SetChunkLength
-//     ResetOutput
-//     OfferRecoveryExponents             creating only
-//     for each input block:
-//       WaitForAdd
-//       AddInput
-//     EndInput
-//     for each output block:
-//       PeekOutput, and GetOutput where it gives nothing
+//   for each pass:
+//     Init, or Restart where it accepts
+//     OfferErasures                      repairing only
+//     for each chunk:
+//       SetChunkLength
+//       ResetOutput
+//       OfferRecoveryExponents           creating only
+//       for each input block:
+//         WaitForAdd
+//         AddInput
+//       EndInput
+//       for each output block:
+//         PeekOutput, and GetOutput where it gives nothing
 //
-// Only the methods declared pure need implementing. The three carrying a body
+// Each pass after the first is offered to the last pass's implementation
+// through Restart. Where it declines, the caller destroys it and builds another
+// for the pass, which is given Init. A pass may end without a chunk, as when a
+// repair offers every region its erasures before it rebuilds any of them.
+//
+// Only the methods declared pure need implementing. The four carrying a body
 // are chances to do less work, and an implementation which overrides none of
 // them is correct.
 class Processor
@@ -68,8 +77,19 @@ public:
   // anything is submitted against them.
   virtual bool Init(size_t maxlength, u32 outputcount) = 0;
 
+  // Start a new pass, accumulating outputcount output blocks of up to
+  // maxlength bytes each, as Init would, once every output block of the last
+  // pass has been read. False declines, and the caller builds a new
+  // implementation for the pass instead.
+  virtual bool Restart(size_t maxlength, u32 outputcount)
+  {
+    (void)maxlength;
+    (void)outputcount;
+    return false;
+  }
+
   // The length of the blocks submitted until the next call, never more than
-  // the maxlength given to Init.
+  // the maxlength given to Init or Restart.
   virtual void SetChunkLength(size_t length) = 0;
 
   // Set every accumulated output block back to zero.

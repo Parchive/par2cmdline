@@ -486,12 +486,39 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       return eMemoryError;
     }
 
-    // Solve the matrix of every one of several regions before any is written
+    // A processor left from an earlier repair is built again, never restarted
+    processor.reset();
+
+    // Solve the matrix of every one of several regions before any is written,
+    // offering each region's erasures to a processor in a pass of its own, so
+    // that one which solves them itself is not left to wait for par2 to solve
+    // them too. Once the processor declines a new pass, par2 solves the rest,
+    // rather than a processor being built for each region twice.
     if (regions.size() > 1)
     {
+      bool built = false;
       for (RepairRegion &region : regions)
       {
-        const Result computed = SolveRegion(region, 0);
+        const u32 regionoutputs = (u32)region.outputblocks.size();
+        if (regionoutputs > 0 && !built)
+        {
+          built = true;
+          if (!BuildProcessor(memorylimit, regionoutputs))
+          {
+            // Delete all of the partly reconstructed files
+            DeleteIncompleteTargetFiles();
+            errorlog.RecordIfNone(ecOutOfMemory, "Could not allocate buffer memory");
+            return eMemoryError;
+          }
+        }
+        else if (regionoutputs > 0 && processor)
+        {
+          erasuresolutions.ForgetOffers();
+          if (!processor->Restart((size_t)chunksize, regionoutputs))
+            processor.reset();
+        }
+
+        const Result computed = SolveRegion(region, regionoutputs > 0 ? processor.get() : 0);
         if (computed != eSuccess)
         {
           // Delete all of the partly reconstructed files
@@ -4104,9 +4131,15 @@ bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
   return true;
 }
 
-// Build the processor for chunks of the size AllocateBuffers chose
+// Start the processor on a new pass for chunks of the size AllocateBuffers
+// chose, or build one where there is none or it declines
 bool Par2Repairer::BuildProcessor(size_t memorylimit, u32 outputcount)
 {
+  erasuresolutions.ForgetOffers();
+
+  if (processor && processor->Restart((size_t)chunksize, outputcount))
+    return true;
+
   processor.reset();
 
   ProcessorConfig config;
@@ -4122,8 +4155,6 @@ bool Par2Repairer::BuildProcessor(size_t memorylimit, u32 outputcount)
     errorlog.Record(ecProcessorFailed, "The processor the application supplied built nothing");
     return false;
   }
-
-  erasuresolutions.ForgetOffers();
 
   if (!processor->Init((size_t)chunksize, outputcount))
   {

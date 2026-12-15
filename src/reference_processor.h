@@ -37,10 +37,12 @@ public:
     : rs(rs)
     , numthreads(numthreads)
     , runner()
+    , runnerthreads(0)
     , maxlength(0)
     , outputcount(0)
     , currentlength(0)
     , outputbuffer(0)
+    , buffersize(0)
     , queue()
     , stopping(false)
     , mutex()
@@ -65,14 +67,34 @@ public:
 
   bool Init(size_t _maxlength, u32 _outputcount)
   {
-    delete [] outputbuffer;
+    return Restart(_maxlength, _outputcount);
+  }
 
+  // The buffer and the threads of the last pass are kept, and grown where this
+  // pass needs more
+  bool Restart(size_t _maxlength, u32 _outputcount)
+  {
     maxlength = _maxlength;
     outputcount = _outputcount;
     currentlength = _maxlength;
-    outputbuffer = new u8[maxlength * outputcount];
 
-    runner.reset(new ParallelRunner(std::min(numthreads, outputcount)));
+    const size_t needed = maxlength * outputcount;
+    if (!outputbuffer || needed > buffersize)
+    {
+      delete [] outputbuffer;
+      outputbuffer = 0;
+      buffersize = 0;
+
+      outputbuffer = new u8[needed];
+      buffersize = needed;
+    }
+
+    const u32 threads = std::min(numthreads, outputcount);
+    if (!runner || threads > runnerthreads)
+    {
+      runner.reset(new ParallelRunner(threads));
+      runnerthreads = threads;
+    }
 
     return outputbuffer != nullptr;
   }
@@ -201,10 +223,12 @@ private:
   ReedSolomon<Galois16> &rs;
   u32 numthreads;
   std::unique_ptr<ParallelRunner> runner;
+  u32 runnerthreads;
   size_t maxlength;
   u32 outputcount;
   size_t currentlength;
   u8 *outputbuffer;
+  size_t buffersize;
 
   std::deque<Submission>   queue;    // submissions in flight, oldest first
   bool                     stopping;

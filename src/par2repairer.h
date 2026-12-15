@@ -384,7 +384,8 @@ protected:
   // outputcount blocks rebuilt at once.
   bool AllocateBuffers(size_t memorylimit, u32 outputcount);
 
-  // Build the processor for chunks of the size AllocateBuffers chose
+  // Start the processor on a new pass for chunks of the size AllocateBuffers
+  // chose, or build one where there is none or it declines
   bool BuildProcessor(size_t memorylimit, u32 outputcount);
 
   // Read source data, process it through the RS matrix and write it to disk.

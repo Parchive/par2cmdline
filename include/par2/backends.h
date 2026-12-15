@@ -33,7 +33,7 @@ namespace par2
 {
 
 // The budgets a backend is built with. What it accumulates is given separately,
-// by Processor::Init, once the number of recovery blocks is known.
+// by Processor::Init or Restart, once the number of recovery blocks is known.
 struct ProcessorConfig
 {
   u32    numthreads;   // The thread budget, from -t
