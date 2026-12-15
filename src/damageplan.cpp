@@ -109,4 +109,80 @@ std::vector<DamageRegion> PlanDamagedRegions(u64                             blo
   return regions;
 }
 
+std::vector<DamageRegion> MergeDamagedRegions(std::vector<DamageRegion> regions,
+                                              u32                       held,
+                                              size_t                    maxregions)
+{
+  // The blocks each region erases, in order
+  std::vector<std::vector<size_t> > erased;
+  for (const DamageRegion &region : regions)
+  {
+    std::vector<size_t> blocks;
+    for (size_t index = 0; index < region.present.size(); index++)
+    {
+      if (!region.present[index])
+        blocks.push_back(index);
+    }
+    erased.push_back(std::move(blocks));
+  }
+
+  auto joined = [&erased](size_t first) {
+    std::vector<size_t> blocks;
+    std::set_union(erased[first].begin(), erased[first].end(),
+                   erased[first + 1].begin(), erased[first + 1].end(),
+                   std::back_inserter(blocks));
+    return blocks;
+  };
+
+  while (regions.size() > maxregions)
+  {
+    // The pair to join: the narrowest region with a neighbour it can join,
+    // and of its neighbours the one which leaves the fewest blocks erased, or
+    // else the narrower
+    size_t chosen = regions.size();
+    u64    narrowest = 0;
+    size_t fewest = 0;
+    u64    width = 0;
+
+    for (size_t index = 0; index < regions.size(); index++)
+    {
+      if (chosen < regions.size() && regions[index].length >= narrowest)
+        continue;
+
+      for (size_t first = index > 0 ? index - 1 : index; first <= index && first + 1 < regions.size(); first++)
+      {
+        const size_t count = joined(first).size();
+        if (count > held)
+          continue;
+
+        const u64 joinedwidth = regions[first].length + regions[first + 1].length;
+        if (chosen == regions.size() || regions[index].length < narrowest ||
+            count < fewest || (count == fewest && joinedwidth < width))
+        {
+          chosen = first;
+          narrowest = regions[index].length;
+          fewest = count;
+          width = joinedwidth;
+        }
+      }
+    }
+
+    if (chosen == regions.size())
+      break;
+
+    std::vector<size_t> blocks = joined(chosen);
+
+    DamageRegion &region = regions[chosen];
+    region.length += regions[chosen + 1].length;
+    for (size_t index : blocks)
+      region.present[index] = false;
+
+    erased[chosen] = std::move(blocks);
+    regions.erase(regions.begin() + (std::ptrdiff_t)chosen + 1);
+    erased.erase(erased.begin() + (std::ptrdiff_t)chosen + 1);
+  }
+
+  return regions;
+}
+
 } // namespace par2

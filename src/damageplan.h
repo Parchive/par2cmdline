@@ -53,6 +53,13 @@ std::vector<DamageRegion> PlanDamagedRegions(u64                             blo
                                              const std::vector<bool>        &found,
                                              const std::vector<DamagedFile> &files);
 
+// Join neighbouring regions, the narrowest first, until there are no more than
+// maxregions or no two neighbours together erase no more than held blocks. A
+// joined region erases every block either of its parts erased.
+std::vector<DamageRegion> MergeDamagedRegions(std::vector<DamageRegion> regions,
+                                              u32                       held,
+                                              size_t                    maxregions);
+
 } // namespace par2
 
 #endif // __DAMAGEPLAN_H__
