@@ -2979,6 +2979,97 @@ int test32() {
   return 0;
 }
 
+// A counting processor which adds up the output buffers it is built with
+class SizedProcessor : public CountingProcessor
+{
+public:
+  SizedProcessor(u32 threads, u32 *built, size_t *buffered)
+    : CountingProcessor(threads, built), buffered(buffered) {}
+
+  bool Init(size_t maxlength, u32 outputcount) override
+  {
+    *buffered += maxlength * outputcount;
+    return CountingProcessor::Init(maxlength, outputcount);
+  }
+
+private:
+  size_t *buffered;
+};
+
+// The processors of a repair of damaged ranges together hold no more output
+// than the memory limit allows, and repair the file.
+int test33() {
+  const std::string name = "libpar2_test33";
+  const std::string datafile = name + ".data";
+  const std::vector<std::string> leftovers = {datafile, datafile + ".1", name + ".par2", name + ".vol0+1.par2"};
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  const u64 blocksize = 2 * 1048576;
+  std::vector<char> original;
+  for (u64 i = 0; i < 4 * blocksize; ++i)
+    original.push_back((char)(i * 31 + i / 256 + i / 4099));
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    data.write(original.data(), original.size());
+  }
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+  creator.SetBlockSize(blocksize);
+  creator.SetRecoveryBlockCount(1);
+  Result result = creator.Create(name);
+
+  const std::vector<Par2ByteRange> damage = {{1 * blocksize, blocksize / 2}, {3 * blocksize + blocksize / 2, blocksize / 2}};
+  {
+    std::fstream data(datafile, std::ios::binary | std::ios::in | std::ios::out);
+    for (const auto &range : damage) {
+      data.seekp(range.offset);
+      data.write(std::string(range.length, '\0').data(), range.length);
+    }
+  }
+
+  const size_t memorylimit = 1048576;
+  u32 built = 0;
+  size_t buffered = 0;
+  Backends backends;
+  backends.processor = [&built, &buffered](const ProcessorConfig &config) {
+    return std::unique_ptr<Processor>(new SizedProcessor(config.numthreads, &built, &buffered));
+  };
+
+  Par2Verifier verifier("", backends);
+  verifier.SetInPlaceRepair(true);
+  verifier.SetMemoryLimit(memorylimit);
+  if (result == eSuccess)
+    result = verifier.AddPar2File(name + ".par2", true);
+  if (result == eSuccess && !verifier.SetDamagedRanges(datafile, damage))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  std::ifstream data(datafile, std::ifstream::in | std::ifstream::binary);
+  const std::vector<char> repaired((std::istreambuf_iterator<char>(data)), std::istreambuf_iterator<char>());
+  data.close();
+
+  int failed = 0;
+  if (result != eSuccess || repaired != original) {
+    std::cerr << "repairing under a memory limit returned " << result << std::endl;
+    failed = 1;
+  }
+  else if (built != 2 || buffered > memorylimit) {
+    std::cerr << "the repair built " << built << " processors holding " << buffered
+              << " bytes of output, not 2 within " << memorylimit << std::endl;
+    failed = 1;
+  }
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3117,6 +3208,11 @@ int main() {
 
   if (test32()) {
     std::cerr << "FAILED: test32" << std::endl;
+    return 1;
+  }
+
+  if (test33()) {
+    std::cerr << "FAILED: test33" << std::endl;
     return 1;
   }
 

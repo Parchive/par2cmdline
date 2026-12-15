@@ -383,9 +383,9 @@ protected:
   // processor when there is one, and note the recovery blocks it reads.
   Result SolveRegion(RepairRegion &region, Processor *offeredto);
 
-  // Allocate memory buffers for reading and writing data to disk, for up to
-  // outputcount blocks rebuilt at once.
-  bool AllocateBuffers(size_t memorylimit, u32 outputcount);
+  // Allocate memory buffers for reading and writing data to disk, in chunks
+  // small enough that the output of every region fits the memory limit.
+  bool AllocateBuffers(size_t memorylimit);
 
   // The threads each region's processor works with: one for each region which
   // rebuilds blocks, and those left over shared among them by the bytes each

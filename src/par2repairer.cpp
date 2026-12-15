@@ -474,7 +474,7 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
     }
 
     // Allocate memory buffers for reading and writing data to disk
-    if (!AllocateBuffers(memorylimit, outputcount))
+    if (!AllocateBuffers(memorylimit))
     {
       // Delete all of the partly reconstructed files
       DeleteIncompleteTargetFiles();
@@ -4094,18 +4094,30 @@ TaskPool* Par2Repairer::CheckingPool(void)
 }
 
 // Allocate memory buffers for reading and writing data to disk.
-bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
+bool Par2Repairer::AllocateBuffers(size_t memorylimit)
 {
-  // Would single pass processing use too much memory
-  if (blocksize * outputcount > memorylimit)
+  // The output the processors of every region hold together, for chunks of a
+  // given size
+  const auto held = [this](u64 size)
   {
-    // Pick a size that is small enough
-    chunksize = ~3 & (memorylimit / outputcount);
-  }
-  else
+    u64 bytes = 0;
+    for (const RepairRegion &region : regions)
+      bytes += region.outputblocks.size() * std::min(size, region.length);
+    return bytes;
+  };
+
+  // The largest chunk, in whole words, whose output fits the memory limit
+  u64 low = 1;
+  u64 high = std::max<u64>(1, blocksize / 4);
+  while (low < high)
   {
-    chunksize = (size_t)blocksize;
+    const u64 middle = low + (high - low + 1) / 2;
+    if (held(middle * 4) <= memorylimit)
+      low = middle;
+    else
+      high = middle - 1;
   }
+  chunksize = held(blocksize) <= memorylimit ? blocksize : low * 4;
 
   if (MAX_CHUNK_SIZE != 0 && chunksize > MAX_CHUNK_SIZE)
     chunksize = MAX_CHUNK_SIZE;
