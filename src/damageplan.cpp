@@ -113,9 +113,10 @@ std::vector<DamageRegion> MergeDamagedRegions(std::vector<DamageRegion> regions,
                                               u32                       held,
                                               size_t                    maxregions)
 {
-  // The blocks each region erases, in order
+  // The regions which erase blocks, and the blocks each erases, in order
   std::vector<std::vector<size_t> > erased;
-  for (const DamageRegion &region : regions)
+  std::vector<DamageRegion> damaged;
+  for (DamageRegion &region : regions)
   {
     std::vector<size_t> blocks;
     for (size_t index = 0; index < region.present.size(); index++)
@@ -123,8 +124,14 @@ std::vector<DamageRegion> MergeDamagedRegions(std::vector<DamageRegion> regions,
       if (!region.present[index])
         blocks.push_back(index);
     }
+
+    if (blocks.empty())
+      continue;
+
     erased.push_back(std::move(blocks));
+    damaged.push_back(std::move(region));
   }
+  regions = std::move(damaged);
 
   auto joined = [&erased](size_t first) {
     std::vector<size_t> blocks;
@@ -155,7 +162,7 @@ std::vector<DamageRegion> MergeDamagedRegions(std::vector<DamageRegion> regions,
         if (count > held)
           continue;
 
-        const u64 joinedwidth = regions[first].length + regions[first + 1].length;
+        const u64 joinedwidth = regions[first + 1].offset + regions[first + 1].length - regions[first].offset;
         if (chosen == regions.size() || regions[index].length < narrowest ||
             count < fewest || (count == fewest && joinedwidth < width))
         {
@@ -173,7 +180,7 @@ std::vector<DamageRegion> MergeDamagedRegions(std::vector<DamageRegion> regions,
     std::vector<size_t> blocks = joined(chosen);
 
     DamageRegion &region = regions[chosen];
-    region.length += regions[chosen + 1].length;
+    region.length = regions[chosen + 1].offset + regions[chosen + 1].length - region.offset;
     for (size_t index : blocks)
       region.present[index] = false;
 

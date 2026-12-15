@@ -191,12 +191,18 @@ int test11() {
                 "0+10:0 10+6:12");
 }
 
-// Joining stops once there are no more regions than the bound
+// Regions which erase nothing are left out, neither counted against the bound
+// nor joined, and two regions either side of one join across it
 int test12() {
-  return Expect("bound",
-                MergeDamagedRegions({Region(0, 4, 4, {0}), Region(4, 2, 4, {}), Region(6, 1, 4, {1}),
-                                     Region(7, 9, 4, {})}, 4, 3),
-                "0+4:0 4+3:1 7+9:");
+  const std::vector<DamageRegion> regions = {Region(0, 4, 4, {0}), Region(4, 2, 4, {}), Region(6, 1, 4, {1}),
+                                             Region(7, 9, 4, {})};
+
+  return Expect("bound", MergeDamagedRegions(regions, 4, 3), "0+4:0 6+1:1")
+       | Expect("across a gap", MergeDamagedRegions(regions, 4, 1), "0+7:01")
+       | Expect("gaps not counted",
+                MergeDamagedRegions({Region(0, 2, 4, {0}), Region(2, 6, 4, {}), Region(8, 2, 4, {1}),
+                                     Region(10, 2, 4, {}), Region(12, 4, 4, {2})}, 2, 2),
+                "0+10:01 12+4:2");
 }
 
 int main() {
@@ -247,6 +253,7 @@ int main() {
     std::cerr << "FAILED: test11" << std::endl;
     return 1;
   }
+
   if (test12()) {
     std::cerr << "FAILED: test12" << std::endl;
     return 1;
