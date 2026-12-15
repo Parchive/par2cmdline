@@ -482,11 +482,14 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       return eMemoryError;
     }
 
-    // Build a processor for each region which rebuilds blocks, offer it the
-    // region's erasures, and solve every matrix before anything is written
-    for (RepairRegion &region : regions)
+    // Build a processor for each region which rebuilds blocks, with its share
+    // of the threads, offer it the region's erasures, and solve every matrix
+    // before anything is written
+    const std::vector<u32> shares = ThreadShares();
+    for (size_t index = 0; index < regions.size(); index++)
     {
-      if (!region.outputblocks.empty() && !BuildProcessor(memorylimit, region))
+      RepairRegion &region = regions[index];
+      if (!region.outputblocks.empty() && !BuildProcessor(memorylimit, region, shares[index]))
       {
         // Delete all of the partly reconstructed files
         DeleteIncompleteTargetFiles();
@@ -4123,19 +4126,65 @@ bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
   return true;
 }
 
-// Build the processor for a region, for chunks of the size AllocateBuffers
-// chose cut to the region
-bool Par2Repairer::BuildProcessor(size_t memorylimit, RepairRegion &region)
+// The threads each region's processor works with: one for each region which
+// rebuilds blocks, and those left over shared among them by the bytes each
+// rebuilds, the largest remainders first
+std::vector<u32> Par2Repairer::ThreadShares(void) const
+{
+  const u32 threads = std::max(1u, totalthreads);
+  std::vector<u32> shares(regions.size(), 0);
+
+  u64 work = 0;
+  u32 rebuilding = 0;
+  for (const RepairRegion &region : regions)
+  {
+    work += region.length * region.outputblocks.size();
+    rebuilding += region.outputblocks.empty() ? 0 : 1;
+  }
+
+  if (rebuilding == 0 || rebuilding >= threads)
+  {
+    for (size_t index = 0; index < regions.size(); index++)
+      shares[index] = regions[index].outputblocks.empty() ? 0 : 1;
+    return shares;
+  }
+
+  const u32 spare = threads - rebuilding;
+  u32 given = 0;
+  std::vector<std::pair<u64, size_t> > remainders;
+  for (size_t index = 0; index < regions.size(); index++)
+  {
+    const RepairRegion &region = regions[index];
+    if (region.outputblocks.empty())
+      continue;
+
+    const u64 scaled = spare * region.length * region.outputblocks.size();
+    shares[index] = 1 + (u32)(scaled / work);
+    given += (u32)(scaled / work);
+    remainders.push_back(std::make_pair(scaled % work, index));
+  }
+
+  std::stable_sort(remainders.begin(), remainders.end(),
+            [](const std::pair<u64, size_t> &a, const std::pair<u64, size_t> &b) {return a.first > b.first;});
+  for (size_t next = 0; given < spare; next++, given++)
+    shares[remainders[next].second]++;
+
+  return shares;
+}
+
+// Build the processor for a region, with threads to work with, for chunks of
+// the size AllocateBuffers chose cut to the region
+bool Par2Repairer::BuildProcessor(size_t memorylimit, RepairRegion &region, u32 threads)
 {
   erasuresolutions.ForgetOffers();
 
   ProcessorConfig config;
-  config.numthreads = totalthreads;
+  config.numthreads = threads;
   config.memorylimit = memorylimit;
 
   region.processor = backends.processor
     ? backends.processor(config)
-    : std::unique_ptr<Processor>(new ReferenceProcessor(rs, totalthreads));
+    : std::unique_ptr<Processor>(new ReferenceProcessor(rs, threads));
 
   if (!region.processor)
   {
@@ -4198,8 +4247,13 @@ bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMete
 
   // Every buffer starts free, and comes free again once each region given it
   // has finished with it
-  std::vector<std::future<void> > bufferfree[NUM_TRANSFER_BUFFERS];
+  std::vector<std::shared_future<void> > bufferfree[NUM_TRANSFER_BUFFERS];
   u32 bufferindex = 0;
+
+  // With more regions than threads, no more submissions are multiplied at once
+  // than there are threads, the oldest finishing before another is made
+  const size_t inflightlimit = active.size() > std::max(1u, totalthreads) ? std::max(1u, totalthreads) : 0;
+  std::deque<std::shared_future<void> > inflight;
 
   // Read length bytes from offset in block into the next free buffer
   auto read = [&](DataBlock *block, u64 offset, size_t length) -> void* {
@@ -4232,7 +4286,7 @@ bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMete
 
     // Wait for the next input buffer to come free
     void *inputbuffer = &((u8*)transferbuffer)[(size_t)chunksize * bufferindex];
-    for (std::future<void> &free : bufferfree[bufferindex])
+    for (std::shared_future<void> &free : bufferfree[bufferindex])
       free.get();
     bufferfree[bufferindex].clear();
 
@@ -4258,8 +4312,14 @@ bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMete
         column[outputindex] = region.solution->rs.GetFactor(part.inputindex, outputindex);
     }
 
+    for (; inflightlimit != 0 && inflight.size() >= inflightlimit; inflight.pop_front())
+      inflight.front().wait();
+
     region.processor->WaitForAdd();
-    bufferfree[bufferindex].push_back(region.processor->AddInput(data, part.length, part.inputindex, column));
+    std::shared_future<void> processed = region.processor->AddInput(data, part.length, part.inputindex, column).share();
+    bufferfree[bufferindex].push_back(processed);
+    if (inflightlimit != 0)
+      inflight.push_back(processed);
     part.inputindex++;
   };
 

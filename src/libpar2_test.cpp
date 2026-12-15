@@ -20,6 +20,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <chrono>
 #include <iterator>
 #include <stdlib.h>
 
@@ -2864,6 +2865,120 @@ int test31() {
   return failed;
 }
 
+// A processor which multiplies each submission on a thread of its own, one at
+// a time, and counts the submissions being multiplied across every processor
+class OverlappingProcessor : public Processor
+{
+public:
+  OverlappingProcessor(const ProcessorConfig &config, std::vector<u32> *threads, std::atomic<u32> *active,
+                       std::atomic<u32> *most)
+    : active(active), most(most) {threads->push_back(config.numthreads);}
+
+  bool Init(size_t _maxlength, u32 outputcount) override
+  {
+    maxlength = _maxlength;
+    outputs.assign(outputcount, std::vector<u8>((maxlength + 3) & ~(size_t)3));
+    return true;
+  }
+  void SetChunkLength(size_t length) override {chunklength = length;}
+  void ResetOutput(void) override {for (auto &output : outputs) std::fill(output.begin(), output.end(), 0);}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *data, size_t length, u32, const u16 *factors) override
+  {
+    std::shared_future<void> done = std::async(std::launch::async, [this, data, length, factors] {
+      std::lock_guard<std::mutex> lock(mutex);
+      const u32 now = ++*active;
+      for (u32 seen = *most; now > seen && !most->compare_exchange_weak(seen, now);) {}
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      for (size_t output = 0; output < outputs.size(); output++)
+        rs.MultiplyAdd(factors[output], length, data, outputs[output].data());
+      --*active;
+    }).share();
+    pending.push_back(done);
+    return std::async(std::launch::deferred, [done] {done.get();});
+  }
+  void EndInput(void) override
+  {
+    for (std::shared_future<void> &done : pending)
+      done.get();
+    pending.clear();
+  }
+  bool GetOutput(u32 index, void *out) override
+  {
+    memcpy(out, outputs[index].data(), chunklength);
+    return true;
+  }
+
+private:
+  ReedSolomon<Galois16> rs;
+  std::mutex mutex;
+  std::atomic<u32> *active;
+  std::atomic<u32> *most;
+  size_t maxlength = 0;
+  size_t chunklength = 0;
+  std::vector<std::vector<u8> > outputs;
+  std::vector<std::shared_future<void> > pending;
+};
+
+// A repair of four damaged regions shares the threads it is given among the
+// processors it builds, one each when there are no more threads than regions
+// and those left over by the bytes each rebuilds otherwise, and has no more
+// submissions multiplied at once than it has threads
+int test32() {
+  RangedSet set("libpar2_test32");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  struct Case {
+    u32 threads;
+    std::vector<u32> shares;
+  };
+  const Case cases[] = {
+    {2, {1, 1, 1, 1}},
+    {6, {1, 2, 1, 2}},
+  };
+
+  for (const Case &test : cases) {
+    set.Damage(set.ranges);
+
+    std::vector<u32> shares;
+    std::atomic<u32> active(0), most(0);
+    Backends backends;
+    backends.processor = [&](const ProcessorConfig &config) {
+      return std::unique_ptr<Processor>(new OverlappingProcessor(config, &shares, &active, &most));
+    };
+
+    Par2Verifier verifier("", backends);
+    verifier.SetInPlaceRepair(true);
+    verifier.SetThreadCounts(test.threads, 0);
+    Result result = set.Add(verifier, 2);
+    if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+      result = eLogicError;
+    if (result == eSuccess || result == eRepairNotPossible)
+      result = verifier.Verify();
+    if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+      result = verifier.Repair();
+
+    if (result != eSuccess || set.Read() != set.original) {
+      std::cerr << "repairing with " << test.threads << " threads returned " << result << std::endl;
+      return 1;
+    }
+    if (shares != test.shares) {
+      std::cerr << "repairing with " << test.threads << " threads did not share them among the processors" << std::endl;
+      return 1;
+    }
+    if (most > test.threads) {
+      std::cerr << "repairing with " << test.threads << " threads multiplied " << most << " submissions at once"
+                << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2997,6 +3112,11 @@ int main() {
 
   if (test31()) {
     std::cerr << "FAILED: test31" << std::endl;
+    return 1;
+  }
+
+  if (test32()) {
+    std::cerr << "FAILED: test32" << std::endl;
     return 1;
   }
 

@@ -387,9 +387,14 @@ protected:
   // outputcount blocks rebuilt at once.
   bool AllocateBuffers(size_t memorylimit, u32 outputcount);
 
-  // Build the processor for a region, for chunks of the size AllocateBuffers
-  // chose cut to the region
-  bool BuildProcessor(size_t memorylimit, RepairRegion &region);
+  // The threads each region's processor works with: one for each region which
+  // rebuilds blocks, and those left over shared among them by the bytes each
+  // rebuilds
+  std::vector<u32> ThreadShares(void) const;
+
+  // Build the processor for a region, with threads to work with, for chunks of
+  // the size AllocateBuffers chose cut to the region
+  bool BuildProcessor(size_t memorylimit, RepairRegion &region, u32 threads);
 
   // Read the chunk of every block once, process the part of it each region
   // covers through that region's matrix, and write what is rebuilt to disk.
