@@ -523,12 +523,16 @@ public:
   bool GetFileInfo(std::vector<Par2FileInfo> *files) const;
 
   // The CRC32 the set records for each block of the named file, one entry per
-  // block starting at block 0. The name is the filename field of Par2FileInfo.
+  // block starting at block 0, and when md5s is given the MD5 it records for
+  // each block too, in block order. The name is the filename field of
+  // Par2FileInfo. A short last block is hashed with the zeros that pad it out
+  // to the block size.
   //
   // False when the set does not describe that file, or describes it without a
   // verification packet, as it does a file it cannot recover.
   bool GetBlockChecksums(const std::string &filename,
-                         std::vector<u32> *crcs) const;
+                         std::vector<u32> *crcs,
+                         std::vector<std::array<u8, 16> > *md5s = 0) const;
 
   // Which blocks of the named file the last verify found in that file at their
   // own offsets, one entry per block starting at block 0. The name is the

@@ -724,11 +724,12 @@ bool Par2Verifier::GetFileInfo(std::vector<Par2FileInfo> *files) const
 }
 
 bool Par2Verifier::GetBlockChecksums(const std::string &filename,
-                                    std::vector<u32> *crcs) const
+                                    std::vector<u32> *crcs,
+                                    std::vector<std::array<u8, 16> > *md5s) const
 {
   std::lock_guard<std::mutex> lock(state->workmutex);
 
-  return impl->GetBlockChecksums(filename, crcs);
+  return impl->GetBlockChecksums(filename, crcs, md5s);
 }
 
 // Guarded by verified, unlike GetBlockChecksums: before anything has been
