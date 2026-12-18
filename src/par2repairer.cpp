@@ -83,9 +83,8 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , blockverifiable(false)
 , verificationhashtable()
 , unverifiablesourcefiles()
-, inputblocks()
-, copyblocks()
-, outputblocks()
+, regions()
+, erasuresolutions()
 , rs()
 {
   fullhash = false;
@@ -105,8 +104,6 @@ Par2Repairer::Par2Repairer(const Backends &backends)
   sourceblockcount = 0;
   availableblockcount = 0;
   missingblockcount = 0;
-
-  ownfactors = false;
 
   memset(windowtable, 0, sizeof(windowtable));
 
@@ -458,9 +455,21 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       return eFileIOError;
     }
 
+    // Work out which data blocks each region reads, which need to be copied
+    // directly to the output, and which need to be recreated.
+    PlanRegions();
+
+    u32 outputcount = 0;
+    u64 totaldata = 0;
+    for (const RepairRegion &region : regions)
+    {
+      outputcount = std::max(outputcount, (u32)region.outputblocks.size());
+      totaldata += region.length * sourceblockcount;
+    }
+
     // Allocate memory buffers for reading and writing data to disk, and
     // build the processor, which is offered the erasures below.
-    if (!AllocateBuffers(memorylimit))
+    if (!AllocateBuffers(memorylimit, outputcount))
     {
       // Delete all of the partly reconstructed files
       DeleteIncompleteTargetFiles();
@@ -468,51 +477,58 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       return eMemoryError;
     }
 
-    // Work out which data blocks are available, which need to be copied
-    // directly to the output, and which need to be recreated, and compute
-    // the appropriate Reed Solomon matrix.
-    const Result computed = ComputeRSmatrix();
-    if (computed != eSuccess)
+    // Compute the Reed Solomon matrix for every region before any is written
+    for (RepairRegion &region : regions)
     {
-      // Delete all of the partly reconstructed files
-      DeleteIncompleteTargetFiles();
-      return computed;
+      const Result computed = SolveRegion(region);
+      if (computed != eSuccess)
+      {
+        // Delete all of the partly reconstructed files
+        DeleteIncompleteTargetFiles();
+        return computed;
+      }
     }
 
     // Set the total amount of data to be processed.
-    ProgressMeter<u64> progress(blocksize * sourceblockcount, phProcessing, observer);
+    ProgressMeter<u64> progress(totaldata, phProcessing, observer);
 
     inplacewritten = !inplacefiles.empty();
 
-    // Start at an offset of 0 within a block.
-    u64 blockoffset = 0;
-    while (blockoffset < blocksize) // Continue until the end of the block.
+    for (size_t index = 0; index < regions.size(); index++)
     {
-      // Work out how much data to process this time.
-      size_t blocklength = (size_t)std::min((u64)chunksize, blocksize-blockoffset);
+      const RepairRegion &region = regions[index];
+      const u64 regionend = region.offset + region.length;
 
-      // Read source data, process it through the RS matrix and write it to disk.
-      if (!ProcessData(blockoffset, blocklength, progress))
+      u64 blockoffset = region.offset;
+      while (blockoffset < regionend)
       {
-        // Delete all of the partly reconstructed files
-        DeleteIncompleteTargetFiles();
+        // Work out how much data to process this time.
+        size_t blocklength = (size_t)std::min((u64)chunksize, regionend-blockoffset);
 
-        if (IsCancelled())
+        // Read source data, process it through the RS matrix and write it to disk.
+        if (!ProcessData(region, blockoffset, blocklength, progress))
+        {
+          // Delete all of the partly reconstructed files
+          DeleteIncompleteTargetFiles();
+
+          if (IsCancelled())
+            return eCancelled;
+
+          errorlog.RecordIfNone(ecProcessorFailed, "Could not rebuild the missing blocks");
+          return eFileIOError;
+        }
+
+        // Advance to the next offset within each block
+        blockoffset += blocklength;
+
+        // Stopping before the last chunk leaves every file partly written
+        const bool last = blockoffset == regionend && index + 1 == regions.size();
+        if (!last && IsCancelled())
+        {
+          // Delete all of the partly reconstructed files
+          DeleteIncompleteTargetFiles();
           return eCancelled;
-
-        errorlog.RecordIfNone(ecProcessorFailed, "Could not rebuild the missing blocks");
-        return eFileIOError;
-      }
-
-      // Advance to the need offset within each block
-      blockoffset += blocklength;
-
-      // Stopping before the last chunk leaves every file partly written
-      if (blockoffset < blocksize && IsCancelled())
-      {
-        // Delete all of the partly reconstructed files
-        DeleteIncompleteTargetFiles();
-        return eCancelled;
+        }
       }
     }
 
@@ -3776,112 +3792,55 @@ bool Par2Repairer::CreateTargetFiles(void)
   return true;
 }
 
-// Work out which data blocks are available, which need to be copied
-// directly to the output, and which need to be recreated, and compute
-// the appropriate Reed Solomon matrix.
-Result Par2Repairer::ComputeRSmatrix(void)
+// Divide the blocks into the regions a repair works through, and work out
+// which blocks each reads, which it copies directly to the output, and which
+// it rebuilds.
+void Par2Repairer::PlanRegions(void)
 {
-  inputblocks.resize(sourceblockcount);   // The DataBlocks that will read from disk
-  copyblocks.resize(availableblockcount); // Those DataBlocks which need to be copied
-  outputblocks.resize(missingblockcount); // Those DataBlocks that will re recalculated
+  regions.clear();
 
-  std::vector<DataBlock*>::iterator inputblock  = inputblocks.begin();
-  std::vector<DataBlock*>::iterator copyblock   = copyblocks.begin();
-  std::vector<DataBlock*>::iterator outputblock = outputblocks.begin();
+  RepairRegion region;
+  region.offset = 0;
+  region.length = blocksize;
+  region.solution = 0;
 
-  // Build an array listing which source data blocks are present and which are missing
-  std::vector<bool> present;
-  present.resize(sourceblockcount);
+  // Which source data blocks are present and which are missing
+  region.present.reserve(sourceblockcount);
+  for (const DataBlock &sourceblock : sourceblocks)
+    region.present.push_back(sourceblock.IsSet());
 
-  std::vector<DataBlock>::iterator sourceblock  = sourceblocks.begin();
-  std::vector<DataBlock>::iterator targetblock  = targetblocks.begin();
-  std::vector<bool>::iterator              pres = present.begin();
-
-  // Iterate through all source blocks for all files
-  while (sourceblock != sourceblocks.end())
+  for (u32 index = 0; index < sourceblockcount; index++)
   {
-    // Was this block found
-    if (sourceblock->IsSet())
+    if (region.present[index])
     {
-      //// Open the file the block was found in.
-      //if (!sourceblock->Open())
-      //  return false;
-
-      // Record that the block was found
-      *pres = true;
-
-      // Add the block to the list of those which will be read
-      // as input (and which might also need to be copied).
-      *inputblock = &*sourceblock;
-      *copyblock = &*targetblock;
-
-      ++inputblock;
-      ++copyblock;
+      // The block is read as input, and might also need to be copied
+      region.inputblocks.push_back(&sourceblocks[index]);
+      region.copyblocks.push_back(&targetblocks[index]);
     }
     else
     {
-      // Record that the block was missing
-      *pres = false;
-
-      // Add the block to the list of those to be written
-      *outputblock = &*targetblock;
-      ++outputblock;
+      region.outputblocks.push_back(&targetblocks[index]);
     }
-
-    ++sourceblock;
-    ++targetblock;
-    ++pres;
   }
 
-  // Set the number of source blocks and which of them are present
-  if (!rs.SetInput(present))
-  {
-    errorlog.Record(ecInternalError, "Could not give the source blocks to the Reed Solomon matrix");
-    return eLogicError;
-  }
+  regions.push_back(std::move(region));
+}
 
-  // If we need to, compute and solve the RS matrix
-  if (missingblockcount == 0)
-    return eSuccess;
-
-  // Every recovery block loaded is offered, those beyond the number missing
-  // standing in for any which cannot rebuild what is missing
-  std::vector<u16> exponents;
+// Solve the Reed Solomon matrix for a region, and add the recovery blocks it
+// uses to those it reads.
+Result Par2Repairer::SolveRegion(RepairRegion &region)
+{
+  std::vector<u16> available;
   for (const auto &rp : recoverypacketmap)
-  {
-    if (!rs.SetOutput(true, (u16)rp.first))
-    {
-      errorlog.Record(ecInternalError, "Could not give a recovery block to the Reed Solomon matrix");
-      return eLogicError;
-    }
+    available.push_back((u16)rp.first);
 
-    exponents.push_back((u16)rp.first);
-  }
-
-  // Offer the erasure pattern, so that an implementation able to solve it for
-  // itself is not made to wait for the matrix to be inverted only to read
-  // columns out of it
-  ownfactors = processor->OfferErasures(present, exponents);
-
-  if (!ownfactors)
-  {
-    if (!rs.Compute(observer, verbosity))
-    {
-      errorlog.Record(ecRecoveryUnsolvable, "The recovery blocks loaded cannot rebuild this combination of missing blocks");
-      return eRepairNotPossible;
-    }
-
-    exponents = rs.UsedExponents();
-  }
-
-  if (exponents.size() != missingblockcount)
-  {
-    errorlog.Record(ecInternalError, "The Reed Solomon matrix did not use one recovery block for each missing block");
-    return eLogicError;
-  }
+  const Result solved = erasuresolutions.Solve(region.present, available, *processor,
+                                               observer, verbosity, errorlog, region.solution);
+  if (solved != eSuccess)
+    return solved;
 
   // Add the recovery blocks used to the list of blocks that will be read
-  for (u16 exponent : exponents)
+  for (u16 exponent : region.solution->exponents)
   {
     auto rp = recoverypacketmap.find(exponent);
     if (rp == recoverypacketmap.end())
@@ -3890,8 +3849,7 @@ Result Par2Repairer::ComputeRSmatrix(void)
       return eLogicError;
     }
 
-    *inputblock = rp->second->GetDataBlock();
-    ++inputblock;
+    region.inputblocks.push_back(rp->second->GetDataBlock());
   }
 
   return eSuccess;
@@ -3942,13 +3900,13 @@ TaskPool* Par2Repairer::CheckingPool(void)
 }
 
 // Allocate memory buffers for reading and writing data to disk.
-bool Par2Repairer::AllocateBuffers(size_t memorylimit)
+bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
 {
   // Would single pass processing use too much memory
-  if (blocksize * missingblockcount > memorylimit)
+  if (blocksize * outputcount > memorylimit)
   {
     // Pick a size that is small enough
-    chunksize = ~3 & (memorylimit / missingblockcount);
+    chunksize = ~3 & (memorylimit / outputcount);
   }
   else
   {
@@ -3976,7 +3934,9 @@ bool Par2Repairer::AllocateBuffers(size_t memorylimit)
     return false;
   }
 
-  if (!processor->Init((size_t)chunksize, missingblockcount))
+  erasuresolutions.Clear();
+
+  if (!processor->Init((size_t)chunksize, outputcount))
   {
     errorlog.Record(ecOutOfMemory, "The processor could not allocate its buffers");
     return false;
@@ -3995,10 +3955,15 @@ bool Par2Repairer::AllocateBuffers(size_t memorylimit)
 }
 
 // Read source data, process it through the RS matrix and write it to disk.
-bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress)
+bool Par2Repairer::ProcessData(const RepairRegion &region, u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress)
 {
-  std::vector<DataBlock*>::iterator inputblock = inputblocks.begin();
-  std::vector<DataBlock*>::iterator copyblock  = copyblocks.begin();
+  const std::vector<DataBlock*> &inputblocks = region.inputblocks;
+  const std::vector<DataBlock*> &copyblocks = region.copyblocks;
+  const u32 outputcount = (u32)region.outputblocks.size();
+  const bool ownfactors = region.solution->ownfactors;
+
+  std::vector<DataBlock*>::const_iterator inputblock = inputblocks.begin();
+  std::vector<DataBlock*>::const_iterator copyblock  = copyblocks.begin();
   u32                          inputindex = 0;
 
   DiskFile *lastopenfile = NULL;
@@ -4011,7 +3976,7 @@ bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMete
   bool lastopenedbyus = false;
 
   // Are there any blocks which need to be reconstructed
-  if (missingblockcount > 0)
+  if (outputcount > 0)
   {
     processor->SetChunkLength(blocklength);
     processor->ResetOutput();
@@ -4019,7 +3984,7 @@ bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMete
     // The matrix column for one input block, unused when the processor has its
     // own. There is one for each transfer buffer, so that a column lasts as
     // long as the block it belongs to.
-    std::vector<u16> factors(ownfactors ? 0 : (size_t)missingblockcount * NUM_TRANSFER_BUFFERS);
+    std::vector<u16> factors(ownfactors ? 0 : (size_t)outputcount * NUM_TRANSFER_BUFFERS);
 
     // Every buffer starts free
     std::future<void> bufferfree[NUM_TRANSFER_BUFFERS];
@@ -4091,12 +4056,12 @@ bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMete
       }
 
       // Look up the matrix column and process the data against every output block
-      u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * missingblockcount];
+      u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * outputcount];
 
       if (!ownfactors)
       {
-        for (u32 outputindex=0; outputindex<missingblockcount; outputindex++)
-          column[outputindex] = rs.GetFactor(inputindex, outputindex);
+        for (u32 outputindex=0; outputindex<outputcount; outputindex++)
+          column[outputindex] = region.solution->rs.GetFactor(inputindex, outputindex);
       }
 
       processor->WaitForAdd();
@@ -4173,8 +4138,8 @@ bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMete
     return false;
 
   // For each output block that has been recomputed
-  std::vector<DataBlock*>::iterator outputblock = outputblocks.begin();
-  for (u32 outputindex=0; outputindex<missingblockcount;outputindex++)
+  std::vector<DataBlock*>::const_iterator outputblock = region.outputblocks.begin();
+  for (u32 outputindex=0; outputindex<outputcount;outputindex++)
   {
     // Take the accumulated output block from the processor
     const void *outbuf = processor->PeekOutput(outputindex);

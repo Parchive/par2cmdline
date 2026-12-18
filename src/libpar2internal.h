@@ -301,6 +301,7 @@ typedef enum
 #include "reference_md5stream.h"
 #include "par2fileformat.h"
 #include "reedsolomon.h"
+#include "erasuresolutions.h"
 #include "reference_processor.h"
 
 #include "diskfile.h"
