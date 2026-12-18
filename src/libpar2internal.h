@@ -184,6 +184,7 @@ typedef unsigned int     size_t;
 #define NUM_TRANSFER_BUFFERS 2
 
 #define MAX_CHUNK_SIZE 32*1048576 // too large chunks are likely detrimental to performance; set to 0 to disable
+#define MAX_REPAIR_REGIONS 64 // the most regions a repair of damaged ranges is cut into
 #define SCAN_BATCH_PER_THREAD 2 // blocks in a batch for each thread checking it, so one which finishes early has more to take
 #define PACKET_WINDOW_THREADS 8 // the most threads a window of PAR2 packets read in one go is sized for
 #define PACKET_WINDOW_PACKETS 1024 // the most PAR2 packets in a window

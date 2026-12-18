@@ -315,29 +315,42 @@ template<> bool ReedSolomon<Galois16>::InternalProcess(const Galois16 &factor, s
     HH++;
   }
 
-  // Treat the buffers as arrays of 32-bit unsigned ints.
-  u32 *src = (u32 *)inputbuffer;
-  u32 *end = (u32 *)&((u8*)inputbuffer)[size];
+  // Read the input, which need not be aligned, 32 bits at a time, and treat
+  // the output as an array of 32-bit unsigned ints.
+  const u8 *src = (const u8 *)inputbuffer;
+  const u8 *wordsend = src + (size & ~(size_t)3);
   u32 *dst = (u32 *)outputbuffer;
 
-  // Process the data
-  while (src < end)
+  const auto process = [&](u32 s)
   {
-    u32 s = *src++;
-
     // Use the two lookup tables computed earlier
 //#if __BYTE_ORDER == __LITTLE_ENDIAN
-    u32 d = *dst ^ (L[(s >> 0) & 0xff]      )
-                 ^ (H[(s >> 8) & 0xff]      )
-                 ^ (L[(s >> 16)& 0xff] << 16)
-                 ^ (H[(s >> 24)& 0xff] << 16);
-    *dst++ = d;
+    *dst++ ^= (L[(s >> 0) & 0xff]      )
+           ^  (H[(s >> 8) & 0xff]      )
+           ^  (L[(s >> 16)& 0xff] << 16)
+           ^  (H[(s >> 24)& 0xff] << 16);
 //#else
 //    *dst++ ^= (L[(s >> 8) & 0xff]      )
 //           ^  (H[(s >> 0) & 0xff]      )
 //           ^  (L[(s >> 24)& 0xff] << 16)
 //           ^  (H[(s >> 16)& 0xff] << 16);
 //#endif
+  };
+
+  // Process the data
+  for (; src < wordsend; src += sizeof(u32))
+  {
+    u32 s;
+    memcpy(&s, src, sizeof(s));
+    process(s);
+  }
+
+  // A last 16 bit value on its own
+  if (size & 2)
+  {
+    u16 s;
+    memcpy(&s, src, sizeof(s));
+    process(s);
   }
 #else
   // Treat the buffers as arrays of 16-bit Galois values.

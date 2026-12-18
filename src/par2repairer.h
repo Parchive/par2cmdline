@@ -359,38 +359,46 @@ protected:
   // blocks erased in it
   struct RepairRegion
   {
-    u64                     offset;
-    u64                     length;
-    std::vector<bool>       present;       // Whether each source block is read here or rebuilt
-    std::vector<DataBlock*> inputblocks;   // Which DataBlocks will be read from disk
-    std::vector<DataBlock*> copyblocks;    // Which DataBlocks will be copied back to disk, null for none
-    std::vector<DataBlock*> outputblocks;  // Which DataBlocks have to be calculated using RS
-    const ErasureSolution  *solution;      // How the output blocks are rebuilt
+    u64                        offset = 0;
+    u64                        length = 0;
+    std::vector<bool>          present;         // Whether each source block is read here or rebuilt
+    std::vector<DataBlock*>    outputblocks;    // Which DataBlocks have to be calculated using RS
+    std::vector<DataBlock*>    recoveryblocks;  // The recovery blocks read, in the order they are submitted
+    const ErasureSolution     *solution = 0;    // How the output blocks are rebuilt
+    bool                       ownfactors = false; // Whether the processor works the coefficients out itself
+    std::unique_ptr<Processor> processor;       // Multiplies the input blocks by the region's matrix
   };
 
   // Divide the blocks into the regions a repair works through, and work out
-  // which blocks each reads, which it copies directly to the output, and which
-  // it rebuilds. A block not found in a file repaired in place, which a range
-  // of that file touches, is rebuilt only in the regions its ranges cover.
+  // where each block is read from, which blocks are copied directly to the
+  // output, and which each region rebuilds. A block not found in a file
+  // repaired in place, which a range of that file touches, is rebuilt only in
+  // the regions its ranges cover.
   void PlanRegions(void);
 
   // Cut the blocks into regions, by the ranges of the files among inplace
   std::vector<DamageRegion> DamagedRegionsFor(const std::set<DiskFile*> &inplace) const;
 
   // Solve the Reed Solomon matrix for a region, offering the erasures to the
-  // processor when there is one, and add the recovery blocks it uses to those
-  // it reads.
+  // processor when there is one, and note the recovery blocks it reads.
   Result SolveRegion(RepairRegion &region, Processor *offeredto);
 
-  // Allocate memory buffers for reading and writing data to disk, for up to
-  // outputcount blocks rebuilt at once.
-  bool AllocateBuffers(size_t memorylimit, u32 outputcount);
+  // Allocate memory buffers for reading and writing data to disk, in chunks
+  // small enough that the output of every region fits the memory limit.
+  bool AllocateBuffers(size_t memorylimit);
 
-  // Build the processor for chunks of the size AllocateBuffers chose
-  bool BuildProcessor(size_t memorylimit, u32 outputcount);
+  // The threads each region's processor works with: one for each region which
+  // rebuilds blocks, and those left over shared among them by the bytes each
+  // rebuilds
+  std::vector<u32> ThreadShares(void) const;
 
-  // Read source data, process it through the RS matrix and write it to disk.
-  bool ProcessData(const RepairRegion &region, u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress);
+  // Build the processor for a region, with threads to work with, for chunks of
+  // the size AllocateBuffers chose cut to the region
+  bool BuildProcessor(size_t memorylimit, RepairRegion &region, u32 threads);
+
+  // Read the chunk of every block once, process the part of it each region
+  // covers through that region's matrix, and write what is rebuilt to disk.
+  bool ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress);
 
   // Verify that all of the reconstructed target files are now correct
   bool VerifyTargetFiles(const std::string &basepath);
@@ -510,13 +518,14 @@ protected:
   u32                       missingfilecount;        // How many files are completely missing
 
   std::vector<RepairRegion> regions;                 // What a repair works through, in order
+  std::vector<DataBlock*>   readblocks;              // Where each source block is read from, null for nowhere
+  std::vector<DataBlock*>   copyblocks;              // Where each source block is copied to, null for nowhere
   ErasureSolutions          erasuresolutions;        // The matrix for each erased set
 
   ReedSolomon<Galois16>     rs;                      // Multiplies for the reference processor
 
   void                     *transferbuffer;          // Input blocks in flight (chunksize * NUM_TRANSFER_BUFFERS)
   void                     *outputbuffer;            // Buffer for writing DataBlocks (chunksize)
-  std::unique_ptr<Processor> processor;              // Multiplies the input blocks by the RS matrix
 };
 
 } // namespace par2

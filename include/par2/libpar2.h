@@ -609,7 +609,10 @@ public:
   // Only the damaged ranges are written, so this applies only to a file
   // repaired in place. While in-place repair is off, for a file which cannot
   // be repaired in place, and while data skipping is on, the blocks the ranges
-  // touch are rebuilt whole, as they would be without them.
+  // touch are rebuilt whole, as they would be without them. Where the ranges
+  // cut the blocks into many regions, neighbouring regions are joined while
+  // the recovery blocks held allow it, and a joined region also rebuilds the
+  // bytes between its parts, writing them as they were.
   //
   // An empty vector forgets what was said about the file. False when the set
   // is already known and does not describe a file of that name, in which case

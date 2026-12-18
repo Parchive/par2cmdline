@@ -122,6 +122,18 @@ namespace
       f.put((char)((i * 31 + seed * 7) & 0xff));
   }
 
+  // Data in which no block of the set repeats another
+  void WriteUnrepeated(const char *name, unsigned seed, size_t bytes)
+  {
+    std::ofstream f(name, std::ios::binary | std::ios::trunc);
+    par2::u32 state = seed * 2654435761u + 1;
+    for (size_t i = 0; i < bytes; ++i)
+    {
+      state = state * 1664525u + 1013904223u;
+      f.put((char)(state >> 24));
+    }
+  }
+
 #ifndef _WIN32
   // Running as a user who may write to a read-only directory anyway would
   // prove nothing, so the check that relies on it asks first.
@@ -2284,7 +2296,7 @@ int main()
     const char *const own = "backends/own.data";
     const char *const ownpar = "backends/own.par2";
 
-    WriteData(own, 9, 30000);
+    WriteUnrepeated(own, 9, 30000);
     std::vector<std::string> files(1, std::string(own));
 
     Check(par2::eSuccess == Create("backends/", ownpar, files, BLOCKSIZE, par2::scVariable, 0, 20),
@@ -2940,7 +2952,7 @@ int main()
     const char *const clipar = "clidir/cli.par2";
     const char *const cliset = "clidir/cli";
 
-    WriteData(clidata, 11, 30000);
+    WriteUnrepeated(clidata, 11, 30000);
     std::vector<std::string> files(1, std::string(clidata));
 
     Check(par2::eSuccess == Create("clidir/", cliset, files, BLOCKSIZE, par2::scVariable, 0, 20),

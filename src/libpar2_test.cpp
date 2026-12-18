@@ -20,6 +20,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <chrono>
 #include <iterator>
 #include <stdlib.h>
 
@@ -2587,6 +2588,488 @@ int test29() {
   return 0;
 }
 
+// A reference processor which counts how often it is built
+class CountingProcessor : public Processor
+{
+public:
+  CountingProcessor(u32 threads, u32 *built) : rs(), inner(rs, threads) {++*built;}
+
+  bool Init(size_t maxlength, u32 outputcount) override {return inner.Init(maxlength, outputcount);}
+  void SetChunkLength(size_t length) override {inner.SetChunkLength(length);}
+  void ResetOutput(void) override {inner.ResetOutput();}
+  void WaitForAdd(void) override {inner.WaitForAdd();}
+  std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
+  {
+    return inner.AddInput(data, length, inputindex, factors);
+  }
+  void EndInput(void) override {inner.EndInput();}
+  bool GetOutput(u32 index, void *out) override {return inner.GetOutput(index, out);}
+
+protected:
+  ReedSolomon<Galois16> rs;
+  ReferenceProcessor inner;
+};
+
+// A counting processor which solves the erasures it is offered itself, once
+// for each erased set, and counts the offers and the sets it solved
+class SolvingProcessor : public CountingProcessor
+{
+public:
+  SolvingProcessor(u32 threads, u32 *built, u32 *offered, u32 *solved)
+    : CountingProcessor(threads, built), offered(offered), solved(solved) {}
+
+  bool Init(size_t maxlength, u32 _outputcount) override
+  {
+    outputcount = _outputcount;
+    columns.clear();
+    return CountingProcessor::Init(maxlength, _outputcount);
+  }
+
+  bool OfferErasures(const std::vector<bool> &present, std::vector<u16> &exponents) override
+  {
+    ++*offered;
+    std::unique_ptr<ReedSolomon<Galois16> > &solver = solvers[present];
+    if (!solver) {
+      solver.reset(new ReedSolomon<Galois16>());
+      if (!solver->SetInput(present))
+        return false;
+      for (u16 exponent : exponents)
+        solver->SetOutput(true, exponent);
+      if (!solver->Compute(0))
+        return false;
+      ++*solved;
+    }
+    exponents = solver->UsedExponents();
+    current = solver.get();
+    columns.clear();
+    return true;
+  }
+
+  std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
+  {
+    if (!factors) {
+      std::vector<u16> &column = columns[inputindex];
+      if (column.empty()) {
+        for (u32 output = 0; output < outputcount; output++)
+          column.push_back(current->GetFactor(inputindex, output));
+      }
+      factors = column.data();
+    }
+    return CountingProcessor::AddInput(data, length, inputindex, factors);
+  }
+
+private:
+  u32 *offered;
+  u32 *solved;
+  u32 outputcount = 0;
+  std::map<std::vector<bool>, std::unique_ptr<ReedSolomon<Galois16> > > solvers;
+  const ReedSolomon<Galois16> *current = 0;
+  std::map<u32, std::vector<u16> > columns;
+};
+
+// A repair of four damaged regions builds a processor for each of them, and
+// an ordinary repair builds one, and both repair the file. With a processor
+// which solves its own erasures par2 solves none of them, and each of the four
+// processors is offered its region's erased set once and solves it.
+int test30() {
+  RangedSet set("libpar2_test30");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  const std::vector<Par2ByteRange> wholeblock = {{2 * 4096, 4096}};
+
+  struct Case {
+    const char *name;
+    bool ranges;
+    u32 built;
+  };
+  const Case cases[] = {
+    {"ranges", true, 4},
+    {"no ranges", false, 1},
+  };
+
+  for (const Case &test : cases) {
+    const std::vector<Par2ByteRange> &damage = test.ranges ? set.ranges : wholeblock;
+    set.Damage(damage);
+
+    u32 built = 0;
+
+    Backends backends;
+    backends.processor = [&built](const ProcessorConfig &config) {
+      return std::unique_ptr<Processor>(new CountingProcessor(config.numthreads, &built));
+    };
+
+    Par2Verifier verifier("", backends);
+    verifier.SetInPlaceRepair(true);
+    Result result = set.Add(verifier, test.ranges ? 2 : 1);
+    if (result == eSuccess && test.ranges && !verifier.SetDamagedRanges(set.datafile, damage))
+      result = eLogicError;
+    if (result == eSuccess || result == eRepairNotPossible)
+      result = verifier.Verify();
+    if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+      result = verifier.Repair();
+
+    if (result != eSuccess) {
+      std::cerr << "repairing with " << test.name << " returned " << result << std::endl;
+      return 1;
+    }
+    if (set.Read() != set.original) {
+      std::cerr << "repairing with " << test.name << " did not restore the original" << std::endl;
+      return 1;
+    }
+    if (built != test.built) {
+      std::cerr << "repairing with " << test.name << " built " << built << " processors, not " << test.built
+                << std::endl;
+      return 1;
+    }
+  }
+
+  class Solving : public Par2Observer
+  {
+  public:
+    void OnProgress(Phase phase, u32) override
+    {
+      if (phase == phConstructing || phase == phSolving)
+        reports++;
+    }
+    u32 reports = 0;
+  };
+
+  set.Damage(set.ranges);
+
+  u32 built = 0, offered = 0, solved = 0;
+  Backends backends;
+  backends.processor = [&](const ProcessorConfig &config) {
+    return std::unique_ptr<Processor>(new SolvingProcessor(config.numthreads, &built, &offered, &solved));
+  };
+
+  Solving solving;
+  Par2Verifier verifier("", backends);
+  verifier.SetInPlaceRepair(true);
+  verifier.SetObserver(&solving);
+  Result result = set.Add(verifier, 2);
+  if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  if (result != eSuccess || set.Read() != set.original) {
+    std::cerr << "repairing with a processor solving its own erasures returned " << result << std::endl;
+    return 1;
+  }
+  if (solving.reports != 0) {
+    std::cerr << "par2 solved erasures the processor had solved" << std::endl;
+    return 1;
+  }
+  if (built != 4 || offered != 4 || solved != 4) {
+    std::cerr << "the processor was built " << built << " times, offered " << offered << " erasures and solved "
+              << solved << ", not 4, 4 and 4" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+// A file whose every block is damaged in one short range at an offset of its
+// own is cut into more regions than a repair works through, so the regions are
+// joined while two recovery blocks cover them: the file is restored, and bytes
+// beyond the ranges are rebuilt and written as they were
+int test31() {
+  const std::string name = "libpar2_test31";
+  const std::string datafile = name + ".data";
+  const std::vector<std::string> leftovers = {datafile, datafile + ".1", name + ".par2",
+                                              name + ".vol0+1.par2", name + ".vol1+1.par2"};
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  const u32 blockcount = 2 * MAX_REPAIR_REGIONS + 2;
+  std::vector<char> original;
+  for (u32 i = 0; i < blockcount * 4096; ++i)
+    original.push_back((char)(i * 31 + i / 256 + i / 4099));
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    data.write(original.data(), original.size());
+  }
+
+  Result result = eSuccess;
+  for (u32 firstblock = 0; firstblock < 2 && result == eSuccess; ++firstblock) {
+    Par2Creator creator("");
+    creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+    creator.SetBlockSize(4096);
+    creator.SetRecoveryBlockCount(1);
+    creator.SetFirstRecoveryBlock(firstblock);
+
+    remove((name + ".par2").c_str());
+    result = creator.Create(name);
+  }
+
+  std::vector<Par2ByteRange> ranges;
+  for (u32 block = 0; block < blockcount; ++block)
+    ranges.push_back({block * 4096 + 100 + block * 2 * (3800 / (2 * blockcount)), 20});
+
+  {
+    std::fstream data(datafile, std::ios::binary | std::ios::in | std::ios::out);
+    for (const auto &range : ranges) {
+      for (u64 offset = range.offset; offset < range.offset + range.length; ++offset) {
+        data.seekp(offset);
+        data.put((char)(original[offset] ^ 0xff));
+      }
+    }
+  }
+
+  class Written : public Par2Observer
+  {
+  public:
+    void OnFileDone(Phase phase, const Par2FileResult &result) override
+    {
+      if (phase == phWriting)
+        byteswritten += result.byteswritten;
+    }
+    u64 byteswritten = 0;
+  };
+
+  Written written;
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  verifier.SetObserver(&written);
+  if (result == eSuccess)
+    result = verifier.AddPar2File(name + ".par2", true);
+  if (result == eSuccess && !verifier.SetDamagedRanges(datafile, ranges))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  int failed = 0;
+  std::ifstream data(datafile, std::ifstream::in | std::ifstream::binary);
+  if (result != eSuccess) {
+    std::cerr << "repairing many regions returned " << result << std::endl;
+    failed = 1;
+  } else if (std::vector<char>((std::istreambuf_iterator<char>(data)), std::istreambuf_iterator<char>()) != original) {
+    std::cerr << "repairing many regions did not restore the file" << std::endl;
+    failed = 1;
+  } else if (written.byteswritten <= 20 * (u64)blockcount) {
+    std::cerr << "repairing many regions wrote " << written.byteswritten << " bytes, no more than the ranges" << std::endl;
+    failed = 1;
+  }
+  data.close();
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  return failed;
+}
+
+// A processor which multiplies each submission on a thread of its own, one at
+// a time, and counts the submissions being multiplied across every processor
+class OverlappingProcessor : public Processor
+{
+public:
+  OverlappingProcessor(const ProcessorConfig &config, std::vector<u32> *threads, std::atomic<u32> *active,
+                       std::atomic<u32> *most)
+    : active(active), most(most) {threads->push_back(config.numthreads);}
+
+  bool Init(size_t _maxlength, u32 outputcount) override
+  {
+    maxlength = _maxlength;
+    outputs.assign(outputcount, std::vector<u8>((maxlength + 3) & ~(size_t)3));
+    return true;
+  }
+  void SetChunkLength(size_t length) override {chunklength = length;}
+  void ResetOutput(void) override {for (auto &output : outputs) std::fill(output.begin(), output.end(), 0);}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *data, size_t length, u32, const u16 *factors) override
+  {
+    std::shared_future<void> done = std::async(std::launch::async, [this, data, length, factors] {
+      std::lock_guard<std::mutex> lock(mutex);
+      const u32 now = ++*active;
+      for (u32 seen = *most; now > seen && !most->compare_exchange_weak(seen, now);) {}
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      for (size_t output = 0; output < outputs.size(); output++)
+        rs.MultiplyAdd(factors[output], length, data, outputs[output].data());
+      --*active;
+    }).share();
+    pending.push_back(done);
+    return std::async(std::launch::deferred, [done] {done.get();});
+  }
+  void EndInput(void) override
+  {
+    for (std::shared_future<void> &done : pending)
+      done.get();
+    pending.clear();
+  }
+  bool GetOutput(u32 index, void *out) override
+  {
+    memcpy(out, outputs[index].data(), chunklength);
+    return true;
+  }
+
+private:
+  ReedSolomon<Galois16> rs;
+  std::mutex mutex;
+  std::atomic<u32> *active;
+  std::atomic<u32> *most;
+  size_t maxlength = 0;
+  size_t chunklength = 0;
+  std::vector<std::vector<u8> > outputs;
+  std::vector<std::shared_future<void> > pending;
+};
+
+// A repair of four damaged regions shares the threads it is given among the
+// processors it builds, one each when there are no more threads than regions
+// and those left over by the bytes each rebuilds otherwise, and has no more
+// submissions multiplied at once than it has threads
+int test32() {
+  RangedSet set("libpar2_test32");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  struct Case {
+    u32 threads;
+    std::vector<u32> shares;
+  };
+  const Case cases[] = {
+    {2, {1, 1, 1, 1}},
+    {6, {1, 2, 1, 2}},
+  };
+
+  for (const Case &test : cases) {
+    set.Damage(set.ranges);
+
+    std::vector<u32> shares;
+    std::atomic<u32> active(0), most(0);
+    Backends backends;
+    backends.processor = [&](const ProcessorConfig &config) {
+      return std::unique_ptr<Processor>(new OverlappingProcessor(config, &shares, &active, &most));
+    };
+
+    Par2Verifier verifier("", backends);
+    verifier.SetInPlaceRepair(true);
+    verifier.SetThreadCounts(test.threads, 0);
+    Result result = set.Add(verifier, 2);
+    if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+      result = eLogicError;
+    if (result == eSuccess || result == eRepairNotPossible)
+      result = verifier.Verify();
+    if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+      result = verifier.Repair();
+
+    if (result != eSuccess || set.Read() != set.original) {
+      std::cerr << "repairing with " << test.threads << " threads returned " << result << std::endl;
+      return 1;
+    }
+    if (shares != test.shares) {
+      std::cerr << "repairing with " << test.threads << " threads did not share them among the processors" << std::endl;
+      return 1;
+    }
+    if (most > test.threads) {
+      std::cerr << "repairing with " << test.threads << " threads multiplied " << most << " submissions at once"
+                << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+// A counting processor which adds up the output buffers it is built with
+class SizedProcessor : public CountingProcessor
+{
+public:
+  SizedProcessor(u32 threads, u32 *built, size_t *buffered)
+    : CountingProcessor(threads, built), buffered(buffered) {}
+
+  bool Init(size_t maxlength, u32 outputcount) override
+  {
+    *buffered += maxlength * outputcount;
+    return CountingProcessor::Init(maxlength, outputcount);
+  }
+
+private:
+  size_t *buffered;
+};
+
+// The processors of a repair of damaged ranges together hold no more output
+// than the memory limit allows, and repair the file.
+int test33() {
+  const std::string name = "libpar2_test33";
+  const std::string datafile = name + ".data";
+  const std::vector<std::string> leftovers = {datafile, datafile + ".1", name + ".par2", name + ".vol0+1.par2"};
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  const u64 blocksize = 2 * 1048576;
+  std::vector<char> original;
+  for (u64 i = 0; i < 4 * blocksize; ++i)
+    original.push_back((char)(i * 31 + i / 256 + i / 4099));
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    data.write(original.data(), original.size());
+  }
+
+  Par2Creator creator("");
+  creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+  creator.SetBlockSize(blocksize);
+  creator.SetRecoveryBlockCount(1);
+  Result result = creator.Create(name);
+
+  const std::vector<Par2ByteRange> damage = {{1 * blocksize, blocksize / 2}, {3 * blocksize + blocksize / 2, blocksize / 2}};
+  {
+    std::fstream data(datafile, std::ios::binary | std::ios::in | std::ios::out);
+    for (const auto &range : damage) {
+      data.seekp(range.offset);
+      data.write(std::string(range.length, '\0').data(), range.length);
+    }
+  }
+
+  const size_t memorylimit = 1048576;
+  u32 built = 0;
+  size_t buffered = 0;
+  Backends backends;
+  backends.processor = [&built, &buffered](const ProcessorConfig &config) {
+    return std::unique_ptr<Processor>(new SizedProcessor(config.numthreads, &built, &buffered));
+  };
+
+  Par2Verifier verifier("", backends);
+  verifier.SetInPlaceRepair(true);
+  verifier.SetMemoryLimit(memorylimit);
+  if (result == eSuccess)
+    result = verifier.AddPar2File(name + ".par2", true);
+  if (result == eSuccess && !verifier.SetDamagedRanges(datafile, damage))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  std::ifstream data(datafile, std::ifstream::in | std::ifstream::binary);
+  const std::vector<char> repaired((std::istreambuf_iterator<char>(data)), std::istreambuf_iterator<char>());
+  data.close();
+
+  int failed = 0;
+  if (result != eSuccess || repaired != original) {
+    std::cerr << "repairing under a memory limit returned " << result << std::endl;
+    failed = 1;
+  }
+  else if (built != 2 || buffered > memorylimit) {
+    std::cerr << "the repair built " << built << " processors holding " << buffered
+              << " bytes of output, not 2 within " << memorylimit << std::endl;
+    failed = 1;
+  }
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2710,6 +3193,26 @@ int main() {
 
   if (test29()) {
     std::cerr << "FAILED: test29" << std::endl;
+    return 1;
+  }
+
+  if (test30()) {
+    std::cerr << "FAILED: test30" << std::endl;
+    return 1;
+  }
+
+  if (test31()) {
+    std::cerr << "FAILED: test31" << std::endl;
+    return 1;
+  }
+
+  if (test32()) {
+    std::cerr << "FAILED: test32" << std::endl;
+    return 1;
+  }
+
+  if (test33()) {
+    std::cerr << "FAILED: test33" << std::endl;
     return 1;
   }
 

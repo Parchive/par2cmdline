@@ -461,12 +461,8 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
     PlanRegions();
 
     u32 outputcount = 0;
-    u64 totaldata = 0;
     for (const RepairRegion &region : regions)
-    {
       outputcount = std::max(outputcount, (u32)region.outputblocks.size());
-      totaldata += region.length * sourceblockcount;
-    }
 
     erasuresolutions.Clear();
 
@@ -478,7 +474,7 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
     }
 
     // Allocate memory buffers for reading and writing data to disk
-    if (!AllocateBuffers(memorylimit, outputcount))
+    if (!AllocateBuffers(memorylimit))
     {
       // Delete all of the partly reconstructed files
       DeleteIncompleteTargetFiles();
@@ -486,81 +482,85 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       return eMemoryError;
     }
 
-    // Solve the matrix of every one of several regions before any is written
-    if (regions.size() > 1)
+    // Build a processor for each region which rebuilds blocks, with its share
+    // of the threads, offer it the region's erasures, and solve every matrix
+    // before anything is written
+    const std::vector<u32> shares = ThreadShares();
+    for (size_t index = 0; index < regions.size(); index++)
     {
-      for (RepairRegion &region : regions)
+      RepairRegion &region = regions[index];
+      if (!region.outputblocks.empty() && !BuildProcessor(memorylimit, region, shares[index]))
       {
-        const Result computed = SolveRegion(region, 0);
-        if (computed != eSuccess)
-        {
-          // Delete all of the partly reconstructed files
-          DeleteIncompleteTargetFiles();
-          return computed;
-        }
+        // Delete all of the partly reconstructed files
+        DeleteIncompleteTargetFiles();
+        errorlog.RecordIfNone(ecOutOfMemory, "Could not allocate buffer memory");
+        return eMemoryError;
+      }
+
+      const Result computed = SolveRegion(region, region.processor.get());
+      if (computed != eSuccess)
+      {
+        // Delete all of the partly reconstructed files
+        DeleteIncompleteTargetFiles();
+        return computed;
       }
     }
+
+    // Blocks copied to the output are copied whole, and otherwise only what
+    // the regions span is read
+    const bool copies = std::any_of(copyblocks.begin(), copyblocks.end(),
+                                    [](const DataBlock *block) {return 0 != block && block->IsSet();});
+    u64 blockoffset = 0;
+    u64 regionsend = 0;
+    if (copies)
+    {
+      regionsend = blocksize;
+    }
+    else if (!regions.empty())
+    {
+      blockoffset = regions.front().offset;
+      regionsend = regions.back().offset + regions.back().length;
+    }
+
+    // Every block read is read once over each chunk, for every region at once
+    u64 totaldata = 0;
+    for (const DataBlock *block : readblocks)
+      totaldata += 0 != block ? regionsend - blockoffset : 0;
+    for (const RepairRegion &region : regions)
+      totaldata += region.length * region.recoveryblocks.size();
 
     // Set the total amount of data to be processed.
     ProgressMeter<u64> progress(totaldata, phProcessing, observer);
 
     inplacewritten = !inplacefiles.empty();
 
-    for (size_t index = 0; index < regions.size(); index++)
+    while (blockoffset < regionsend)
     {
-      RepairRegion &region = regions[index];
-      const u64 regionend = region.offset + region.length;
+      // Work out how much data to process this time.
+      size_t blocklength = (size_t)std::min((u64)chunksize, regionsend-blockoffset);
 
-      // Build the processor, which is offered the region's erasures
-      if (regions.size() == 1 || !region.outputblocks.empty())
+      // Read source data, process it through the RS matrix and write it to disk.
+      if (!ProcessData(blockoffset, blocklength, progress))
       {
-        if (!BuildProcessor(memorylimit, (u32)region.outputblocks.size()))
-        {
-          // Delete all of the partly reconstructed files
-          DeleteIncompleteTargetFiles();
-          errorlog.RecordIfNone(ecOutOfMemory, "Could not allocate buffer memory");
-          return eMemoryError;
-        }
+        // Delete all of the partly reconstructed files
+        DeleteIncompleteTargetFiles();
 
-        const Result computed = SolveRegion(region, processor.get());
-        if (computed != eSuccess)
-        {
-          // Delete all of the partly reconstructed files
-          DeleteIncompleteTargetFiles();
-          return computed;
-        }
+        if (IsCancelled())
+          return eCancelled;
+
+        errorlog.RecordIfNone(ecProcessorFailed, "Could not rebuild the missing blocks");
+        return eFileIOError;
       }
 
-      u64 blockoffset = region.offset;
-      while (blockoffset < regionend)
+      // Advance to the next offset within each block
+      blockoffset += blocklength;
+
+      // Stopping before the last chunk leaves every file partly written
+      if (blockoffset < regionsend && IsCancelled())
       {
-        // Work out how much data to process this time.
-        size_t blocklength = (size_t)std::min((u64)chunksize, regionend-blockoffset);
-
-        // Read source data, process it through the RS matrix and write it to disk.
-        if (!ProcessData(region, blockoffset, blocklength, progress))
-        {
-          // Delete all of the partly reconstructed files
-          DeleteIncompleteTargetFiles();
-
-          if (IsCancelled())
-            return eCancelled;
-
-          errorlog.RecordIfNone(ecProcessorFailed, "Could not rebuild the missing blocks");
-          return eFileIOError;
-        }
-
-        // Advance to the next offset within each block
-        blockoffset += blocklength;
-
-        // Stopping before the last chunk leaves every file partly written
-        const bool last = blockoffset == regionend && index + 1 == regions.size();
-        if (!last && IsCancelled())
-        {
-          // Delete all of the partly reconstructed files
-          DeleteIncompleteTargetFiles();
-          return eCancelled;
-        }
+        // Delete all of the partly reconstructed files
+        DeleteIncompleteTargetFiles();
+        return eCancelled;
       }
     }
 
@@ -568,6 +568,8 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
 
     // The repaired files are scanned into buffers of their own, so the ones
     // the repair read and wrote through are given up first
+    for (RepairRegion &region : regions)
+      region.processor.reset();
     delete [] (u8*)transferbuffer;
     transferbuffer = 0;
     delete [] (u8*)outputbuffer;
@@ -3521,21 +3523,27 @@ void Par2Repairer::ReportWritten(void)
   }
 }
 
-// The bytes the regions of the repair wrote to a file
+// The bytes the repair copied and the regions rebuilt into a file
 u64 Par2Repairer::WrittenBytes(const DiskFile *targetfile) const
 {
+  auto written = [targetfile](const DataBlock *block) {
+    return 0 != block && block->IsSet() && block->GetDiskFile() == targetfile;
+  };
+
   u64 total = 0;
+  for (const DataBlock *block : copyblocks)
+  {
+    if (written(block))
+      total += block->GetLength();
+  }
+
   for (const RepairRegion &region : regions)
   {
-    auto add = [&](const DataBlock *block) {
-      if (0 != block && block->IsSet() && block->GetDiskFile() == targetfile && block->GetLength() > region.offset)
-        total += std::min(region.length, block->GetLength() - region.offset);
-    };
-
-    for (const DataBlock *block : region.copyblocks)
-      add(block);
     for (const DataBlock *block : region.outputblocks)
-      add(block);
+    {
+      if (written(block) && block->GetLength() > region.offset)
+        total += std::min(region.length, block->GetLength() - region.offset);
+    }
   }
 
   return total;
@@ -3963,13 +3971,27 @@ u32 Par2Repairer::RecoveryBlocksNeeded(void) const
 }
 
 // Divide the blocks into the regions a repair works through, and work out
-// which blocks each reads, which it copies directly to the output, and which
-// it rebuilds.
+// where each block is read from, which blocks are copied directly to the
+// output, and which each region rebuilds.
 void Par2Repairer::PlanRegions(void)
 {
   regions.clear();
+  readblocks.assign(sourceblockcount, 0);
+  copyblocks.assign(sourceblockcount, 0);
 
-  std::vector<DamageRegion> planned = DamagedRegionsFor(inplacefiles);
+  std::vector<DamageRegion> planned = MergeDamagedRegions(DamagedRegionsFor(inplacefiles),
+                                                         (u32)recoverypacketmap.size(),
+                                                         MAX_REPAIR_REGIONS);
+
+  for (u32 index = 0; index < sourceblockcount; index++)
+  {
+    if (sourceblocks[index].IsSet())
+    {
+      // The block is read as input, and might also need to be copied
+      readblocks[index] = &sourceblocks[index];
+      copyblocks[index] = &targetblocks[index];
+    }
+  }
 
   for (DamageRegion &damage : planned)
   {
@@ -3977,41 +3999,27 @@ void Par2Repairer::PlanRegions(void)
     region.offset = damage.offset;
     region.length = damage.length;
     region.present = std::move(damage.present);
-    region.solution = 0;
 
-    bool copies = false;
     for (u32 index = 0; index < sourceblockcount; index++)
     {
       if (!region.present[index])
       {
         region.outputblocks.push_back(&targetblocks[index]);
       }
-      else if (sourceblocks[index].IsSet())
-      {
-        // The block is read as input, and might also need to be copied
-        region.inputblocks.push_back(&sourceblocks[index]);
-        region.copyblocks.push_back(&targetblocks[index]);
-        copies = copies || targetblocks[index].IsSet();
-      }
-      else
+      else if (!sourceblocks[index].IsSet())
       {
         // Damaged elsewhere, the block is read where it is being repaired
         assert(targetblocks[index].IsSet());
-        region.inputblocks.push_back(&targetblocks[index]);
-        region.copyblocks.push_back(0);
+        readblocks[index] = &targetblocks[index];
       }
     }
-
-    // Among several regions, one which neither rebuilds nor copies does nothing
-    if (planned.size() > 1 && region.outputblocks.empty() && !copies)
-      continue;
 
     regions.push_back(std::move(region));
   }
 }
 
-// Solve the Reed Solomon matrix for a region, and add the recovery blocks it
-// uses to those it reads.
+// Solve the Reed Solomon matrix for a region, and note the recovery blocks it
+// reads.
 Result Par2Repairer::SolveRegion(RepairRegion &region, Processor *offeredto)
 {
   std::vector<u16> available;
@@ -4023,10 +4031,9 @@ Result Par2Repairer::SolveRegion(RepairRegion &region, Processor *offeredto)
   if (solved != eSuccess)
     return solved;
 
-  // Any recovery blocks an earlier solution chose are replaced
-  region.inputblocks.resize((size_t)std::count(region.present.begin(), region.present.end(), true));
+  region.ownfactors = region.solution->ownfactors;
+  region.recoveryblocks.clear();
 
-  // Add the recovery blocks used to the list of blocks that will be read
   for (u16 exponent : region.solution->exponents)
   {
     auto rp = recoverypacketmap.find(exponent);
@@ -4036,7 +4043,7 @@ Result Par2Repairer::SolveRegion(RepairRegion &region, Processor *offeredto)
       return eLogicError;
     }
 
-    region.inputblocks.push_back(rp->second->GetDataBlock());
+    region.recoveryblocks.push_back(rp->second->GetDataBlock());
   }
 
   return eSuccess;
@@ -4087,18 +4094,30 @@ TaskPool* Par2Repairer::CheckingPool(void)
 }
 
 // Allocate memory buffers for reading and writing data to disk.
-bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
+bool Par2Repairer::AllocateBuffers(size_t memorylimit)
 {
-  // Would single pass processing use too much memory
-  if (blocksize * outputcount > memorylimit)
+  // The output the processors of every region hold together, for chunks of a
+  // given size
+  const auto held = [this](u64 size)
   {
-    // Pick a size that is small enough
-    chunksize = ~3 & (memorylimit / outputcount);
-  }
-  else
+    u64 bytes = 0;
+    for (const RepairRegion &region : regions)
+      bytes += region.outputblocks.size() * std::min(size, region.length);
+    return bytes;
+  };
+
+  // The largest chunk, in whole words, whose output fits the memory limit
+  u64 low = 1;
+  u64 high = std::max<u64>(1, blocksize / 4);
+  while (low < high)
   {
-    chunksize = (size_t)blocksize;
+    const u64 middle = low + (high - low + 1) / 2;
+    if (held(middle * 4) <= memorylimit)
+      low = middle;
+    else
+      high = middle - 1;
   }
+  chunksize = held(blocksize) <= memorylimit ? blocksize : low * 4;
 
   if (MAX_CHUNK_SIZE != 0 && chunksize > MAX_CHUNK_SIZE)
     chunksize = MAX_CHUNK_SIZE;
@@ -4119,28 +4138,73 @@ bool Par2Repairer::AllocateBuffers(size_t memorylimit, u32 outputcount)
   return true;
 }
 
-// Build the processor for chunks of the size AllocateBuffers chose
-bool Par2Repairer::BuildProcessor(size_t memorylimit, u32 outputcount)
+// The threads each region's processor works with: one for each region which
+// rebuilds blocks, and those left over shared among them by the bytes each
+// rebuilds, the largest remainders first
+std::vector<u32> Par2Repairer::ThreadShares(void) const
 {
-  processor.reset();
+  const u32 threads = std::max(1u, totalthreads);
+  std::vector<u32> shares(regions.size(), 0);
+
+  u64 work = 0;
+  u32 rebuilding = 0;
+  for (const RepairRegion &region : regions)
+  {
+    work += region.length * region.outputblocks.size();
+    rebuilding += region.outputblocks.empty() ? 0 : 1;
+  }
+
+  if (rebuilding == 0 || rebuilding >= threads)
+  {
+    for (size_t index = 0; index < regions.size(); index++)
+      shares[index] = regions[index].outputblocks.empty() ? 0 : 1;
+    return shares;
+  }
+
+  const u32 spare = threads - rebuilding;
+  u32 given = 0;
+  std::vector<std::pair<u64, size_t> > remainders;
+  for (size_t index = 0; index < regions.size(); index++)
+  {
+    const RepairRegion &region = regions[index];
+    if (region.outputblocks.empty())
+      continue;
+
+    const u64 scaled = spare * region.length * region.outputblocks.size();
+    shares[index] = 1 + (u32)(scaled / work);
+    given += (u32)(scaled / work);
+    remainders.push_back(std::make_pair(scaled % work, index));
+  }
+
+  std::stable_sort(remainders.begin(), remainders.end(),
+            [](const std::pair<u64, size_t> &a, const std::pair<u64, size_t> &b) {return a.first > b.first;});
+  for (size_t next = 0; given < spare; next++, given++)
+    shares[remainders[next].second]++;
+
+  return shares;
+}
+
+// Build the processor for a region, with threads to work with, for chunks of
+// the size AllocateBuffers chose cut to the region
+bool Par2Repairer::BuildProcessor(size_t memorylimit, RepairRegion &region, u32 threads)
+{
+  erasuresolutions.ForgetOffers();
 
   ProcessorConfig config;
-  config.numthreads = totalthreads;
+  config.numthreads = threads;
   config.memorylimit = memorylimit;
 
-  processor = backends.processor
+  region.processor = backends.processor
     ? backends.processor(config)
-    : std::unique_ptr<Processor>(new ReferenceProcessor(rs, totalthreads));
+    : std::unique_ptr<Processor>(new ReferenceProcessor(rs, threads));
 
-  if (!processor)
+  if (!region.processor)
   {
     errorlog.Record(ecProcessorFailed, "The processor the application supplied built nothing");
     return false;
   }
 
-  erasuresolutions.ForgetOffers();
-
-  if (!processor->Init((size_t)chunksize, outputcount))
+  if (!region.processor->Init((size_t)std::min((u64)chunksize, region.length), (u32)region.outputblocks.size()))
   {
     errorlog.Record(ecOutOfMemory, "The processor could not allocate its buffers");
     return false;
@@ -4149,17 +4213,40 @@ bool Par2Repairer::BuildProcessor(size_t memorylimit, u32 outputcount)
   return true;
 }
 
-// Read source data, process it through the RS matrix and write it to disk.
-bool Par2Repairer::ProcessData(const RepairRegion &region, u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress)
+// Read the chunk of every block once, process the part of it each region
+// covers through that region's matrix, and write what is rebuilt to disk.
+bool Par2Repairer::ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress)
 {
-  const std::vector<DataBlock*> &inputblocks = region.inputblocks;
-  const std::vector<DataBlock*> &copyblocks = region.copyblocks;
-  const u32 outputcount = (u32)region.outputblocks.size();
-  const bool ownfactors = region.solution->ownfactors;
+  // A region which rebuilds blocks in this chunk, and how far it has got
+  struct Active
+  {
+    RepairRegion     *region;
+    size_t            skip;        // Where it starts in the chunk
+    size_t            length;      // How much of the chunk it covers
+    u32               inputindex;  // Its next submission
+    std::vector<u16>  factors;     // A matrix column for each transfer buffer
+  };
 
-  std::vector<DataBlock*>::const_iterator inputblock = inputblocks.begin();
-  std::vector<DataBlock*>::const_iterator copyblock  = copyblocks.begin();
-  u32                          inputindex = 0;
+  std::vector<Active> active;
+  for (RepairRegion &region : regions)
+  {
+    const u64 from = std::max(blockoffset, region.offset);
+    const u64 to = std::min(blockoffset + blocklength, region.offset + region.length);
+    if (from >= to || region.outputblocks.empty())
+      continue;
+
+    Active part;
+    part.region = &region;
+    part.skip = (size_t)(from - blockoffset);
+    part.length = (size_t)(to - from);
+    part.inputindex = 0;
+    part.factors.resize(region.ownfactors ? 0 : region.outputblocks.size() * NUM_TRANSFER_BUFFERS);
+
+    region.processor->SetChunkLength(part.length);
+    region.processor->ResetOutput();
+
+    active.push_back(std::move(part));
+  }
 
   DiskFile *lastopenfile = NULL;
   bool failed = false;
@@ -4170,158 +4257,144 @@ bool Par2Repairer::ProcessData(const RepairRegion &region, u64 blockoffset, size
   // Whether the last file was opened here, rather than for update beforehand
   bool lastopenedbyus = false;
 
-  // Are there any blocks which need to be reconstructed
-  if (outputcount > 0)
-  {
-    processor->SetChunkLength(blocklength);
-    processor->ResetOutput();
+  // Every buffer starts free, and comes free again once each region given it
+  // has finished with it
+  std::vector<std::shared_future<void> > bufferfree[NUM_TRANSFER_BUFFERS];
+  u32 bufferindex = 0;
 
-    // The matrix column for one input block, unused when the processor has its
-    // own. There is one for each transfer buffer, so that a column lasts as
-    // long as the block it belongs to.
-    std::vector<u16> factors(ownfactors ? 0 : (size_t)outputcount * NUM_TRANSFER_BUFFERS);
+  // With more regions than threads, no more submissions are multiplied at once
+  // than there are threads, the oldest finishing before another is made
+  const size_t inflightlimit = active.size() > std::max(1u, totalthreads) ? std::max(1u, totalthreads) : 0;
+  std::deque<std::shared_future<void> > inflight;
 
-    // Every buffer starts free
-    std::future<void> bufferfree[NUM_TRANSFER_BUFFERS];
-    for (u32 buffer=0; buffer<NUM_TRANSFER_BUFFERS; buffer++)
+  // Read length bytes from offset in block into the next free buffer
+  auto read = [&](DataBlock *block, u64 offset, size_t length) -> void* {
+    if (IsCancelled())
     {
-      std::promise<void> free;
-      free.set_value();
-      bufferfree[buffer] = free.get_future();
+      stopped = true;
+      return 0;
     }
-    u32 bufferindex = 0;
 
-    // For each input block
-    while (inputblock != inputblocks.end())
+    // Are we reading from a new file?
+    if (lastopenfile != block->GetDiskFile())
     {
-      if (IsCancelled())
+      // Close the last file
+      if (lastopenfile != NULL && lastopenedbyus)
       {
-        stopped = true;
-        break;
+        lastopenfile->Close();
       }
 
-      // Are we reading from a new file?
-      if (lastopenfile != (*inputblock)->GetDiskFile())
+      // Open the new file
+      lastopenfile = block->GetDiskFile();
+      lastopenedbyus = !lastopenfile->IsOpen();
+      if (lastopenedbyus && !lastopenfile->Open())
       {
-        // Close the last file
-        if (lastopenfile != NULL && lastopenedbyus)
-        {
-          lastopenfile->Close();
-        }
-
-        // Open the new file
-        lastopenfile = (*inputblock)->GetDiskFile();
-        lastopenedbyus = !lastopenfile->IsOpen();
-        if (lastopenedbyus && !lastopenfile->Open())
-        {
-          errorlog.RecordIfNone(ecFileOpenFailed, "Could not reopen the file to read from",
-                                lastopenfile->FileName());
-          failed = true;
-          break;
-        }
-      }
-
-      // Wait for the next input buffer to come free
-      void *inputbuffer = &((u8*)transferbuffer)[(size_t)chunksize * bufferindex];
-      bufferfree[bufferindex].get();
-
-      // Read data from the current input block
-      if (!(*inputblock)->ReadData(blockoffset, blocklength, inputbuffer))
-      {
+        errorlog.RecordIfNone(ecFileOpenFailed, "Could not reopen the file to read from",
+                              lastopenfile->FileName());
         failed = true;
+        return 0;
+      }
+    }
+
+    // Wait for the next input buffer to come free
+    void *inputbuffer = &((u8*)transferbuffer)[(size_t)chunksize * bufferindex];
+    for (std::shared_future<void> &free : bufferfree[bufferindex])
+      free.get();
+    bufferfree[bufferindex].clear();
+
+    if (!block->ReadData(offset, length, inputbuffer))
+    {
+      failed = true;
+      return 0;
+    }
+
+    return inputbuffer;
+  };
+
+  // Process data against every output block of a region
+  auto submit = [&](Active &part, const void *data) {
+    const RepairRegion &region = *part.region;
+    const u32 outputcount = (u32)region.outputblocks.size();
+
+    // Look up the matrix column, unless the processor has its own
+    u16 *column = region.ownfactors ? NULL : &part.factors[(size_t)bufferindex * outputcount];
+    if (!region.ownfactors)
+    {
+      for (u32 outputindex=0; outputindex<outputcount; outputindex++)
+        column[outputindex] = region.solution->rs.GetFactor(part.inputindex, outputindex);
+    }
+
+    for (; inflightlimit != 0 && inflight.size() >= inflightlimit; inflight.pop_front())
+      inflight.front().wait();
+
+    region.processor->WaitForAdd();
+    std::shared_future<void> processed = region.processor->AddInput(data, part.length, part.inputindex, column).share();
+    bufferfree[bufferindex].push_back(processed);
+    if (inflightlimit != 0)
+      inflight.push_back(processed);
+    part.inputindex++;
+  };
+
+  // For each source block, read once for every region it is present in
+  for (u32 index = 0; index < sourceblockcount && !failed && !stopped; index++)
+  {
+    DataBlock *copyblock = copyblocks[index];
+    const bool copies = 0 != copyblock && copyblock->IsSet();
+    const bool used = std::any_of(active.begin(), active.end(),
+                                  [index](const Active &part) {return part.region->present[index];});
+    if (0 == readblocks[index])
+      continue;
+
+    if (!copies && !used)
+    {
+      progress.Add(blocklength);
+      continue;
+    }
+
+    void *inputbuffer = read(readblocks[index], blockoffset, blocklength);
+    if (0 == inputbuffer)
+      break;
+
+    // Does this block need to be copied to the target file
+    size_t wrote;
+    if (copies && !copyblock->WriteData(blockoffset, blocklength, inputbuffer, wrote))
+    {
+      failed = true;
+      break;
+    }
+
+    for (Active &part : active)
+    {
+      if (part.region->present[index])
+        submit(part, (const u8*)inputbuffer + part.skip);
+    }
+
+    bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
+
+    progress.Add(blocklength);
+  }
+
+  // Then the recovery blocks each region uses, over its own part of the chunk
+  for (Active &part : active)
+  {
+    for (DataBlock *recoveryblock : part.region->recoveryblocks)
+    {
+      if (failed || stopped)
         break;
-      }
 
-      // Have we reached the last source data block
-      if (copyblock != copyblocks.end())
-      {
-        // Does this block need to be copied to the target file
-        if (0 != *copyblock && (*copyblock)->IsSet())
-        {
-          size_t wrote;
+      void *inputbuffer = read(recoveryblock, blockoffset + part.skip, part.length);
+      if (0 == inputbuffer)
+        break;
 
-          // Write the block back to disk in the new target file
-          if (!(*copyblock)->WriteData(blockoffset, blocklength, inputbuffer, wrote))
-          {
-            failed = true;
-            break;
-          }
-        }
-        ++copyblock;
-      }
-
-      // Look up the matrix column and process the data against every output block
-      u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * outputcount];
-
-      if (!ownfactors)
-      {
-        for (u32 outputindex=0; outputindex<outputcount; outputindex++)
-          column[outputindex] = region.solution->rs.GetFactor(inputindex, outputindex);
-      }
-
-      processor->WaitForAdd();
-      bufferfree[bufferindex] = processor->AddInput(inputbuffer, blocklength, inputindex, column);
+      submit(part, inputbuffer);
       bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
 
-      progress.Add(blocklength);
-
-      ++inputblock;
-      ++inputindex;
-    }
-
-    processor->EndInput();
-  }
-  else
-  {
-    // Reconstruction is not required, we are just copying blocks between files
-
-    // For each block that might need to be copied
-    while (copyblock != copyblocks.end())
-    {
-      if (IsCancelled())
-      {
-        stopped = true;
-        break;
-      }
-
-      // Does this block need to be copied
-      if (0 != *copyblock && (*copyblock)->IsSet())
-      {
-        // Are we reading from a new file?
-        if (lastopenfile != (*inputblock)->GetDiskFile())
-        {
-          // Close the last file
-          if (lastopenfile != NULL && lastopenedbyus)
-          {
-            lastopenfile->Close();
-          }
-
-          // Open the new file
-          lastopenfile = (*inputblock)->GetDiskFile();
-          lastopenedbyus = !lastopenfile->IsOpen();
-          if (lastopenedbyus && !lastopenfile->Open())
-          {
-            errorlog.RecordIfNone(ecFileOpenFailed, "Could not reopen the file to read from",
-                                  lastopenfile->FileName());
-            return false;
-          }
-        }
-
-        // Read data from the current input block
-        if (!(*inputblock)->ReadData(blockoffset, blocklength, transferbuffer))
-          return false;
-
-        size_t wrote;
-        if (!(*copyblock)->WriteData(blockoffset, blocklength, transferbuffer, wrote))
-          return false;
-      }
-
-      progress.Add(blocklength);
-
-      ++copyblock;
-      ++inputblock;
+      progress.Add(part.length);
     }
   }
+
+  for (Active &part : active)
+    part.region->processor->EndInput();
 
   // Close the last file
   if (lastopenfile != NULL && lastopenedbyus)
@@ -4333,27 +4406,30 @@ bool Par2Repairer::ProcessData(const RepairRegion &region, u64 blockoffset, size
     return false;
 
   // For each output block that has been recomputed
-  std::vector<DataBlock*>::const_iterator outputblock = region.outputblocks.begin();
-  for (u32 outputindex=0; outputindex<outputcount;outputindex++)
+  for (Active &part : active)
   {
-    // Take the accumulated output block from the processor
-    const void *outbuf = processor->PeekOutput(outputindex);
-    if (outbuf == NULL)
+    Processor &processor = *part.region->processor;
+    const u64 offset = blockoffset + part.skip;
+
+    for (u32 outputindex=0; outputindex<part.region->outputblocks.size(); outputindex++)
     {
-      if (!processor->GetOutput(outputindex, outputbuffer))
+      // Take the accumulated output block from the processor
+      const void *outbuf = processor.PeekOutput(outputindex);
+      if (outbuf == NULL)
       {
-        errorlog.Record(ecProcessorFailed, "The processor could not return the rebuilt data");
-        return false;
+        if (!processor.GetOutput(outputindex, outputbuffer))
+        {
+          errorlog.Record(ecProcessorFailed, "The processor could not return the rebuilt data");
+          return false;
+        }
+        outbuf = outputbuffer;
       }
-      outbuf = outputbuffer;
+
+      // Write the data to the target file
+      size_t wrote;
+      if (!part.region->outputblocks[outputindex]->WriteData(offset, part.length, outbuf, wrote))
+        return false;
     }
-
-    // Write the data to the target file
-    size_t wrote;
-    if (!(*outputblock)->WriteData(blockoffset, blocklength, outbuf, wrote))
-      return false;
-
-    ++outputblock;
   }
 
   return true;

@@ -58,6 +58,16 @@ static DamagedFile File(u32 firstblock, u64 filesize, std::vector<Par2ByteRange>
   return file;
 }
 
+static DamageRegion Region(u64 offset, u64 length, size_t blockcount, std::vector<size_t> erased) {
+  DamageRegion region;
+  region.offset = offset;
+  region.length = length;
+  region.present.assign(blockcount, true);
+  for (size_t index : erased)
+    region.present[index] = false;
+  return region;
+}
+
 
 // One short range erases its block only where it lies
 int test1() {
@@ -150,6 +160,51 @@ int test8() {
 }
 
 
+// Regions whose erased sets together need more recovery blocks than are held stay apart
+int test9() {
+  return Expect("no merge possible",
+                MergeDamagedRegions({Region(0, 4, 4, {0, 1}), Region(4, 2, 4, {2}), Region(6, 10, 4, {3, 0})}, 2, 1),
+                "0+4:01 4+2:2 6+10:03");
+}
+
+// Every region joins into one when the recovery blocks held cover every block
+// erased anywhere, intact regions among them
+int test10() {
+  return Expect("everything merges",
+                MergeDamagedRegions({Region(0, 4, 4, {0}), Region(4, 2, 4, {}), Region(6, 10, 4, {1, 3})}, 3, 1),
+                "0+16:013");
+}
+
+// The narrowest regions join first, until no neighbours fit in the recovery
+// blocks held, and a region joins whichever neighbour leaves fewer blocks
+// erased, or else the narrower
+int test11() {
+  return Expect("limited by held",
+                MergeDamagedRegions({Region(0, 10, 4, {0}), Region(10, 10, 4, {1}),
+                                     Region(20, 2, 4, {2}), Region(22, 2, 4, {1})}, 2, 1),
+                "0+10:0 10+14:12")
+       | Expect("fewer erased",
+                MergeDamagedRegions({Region(0, 10, 4, {0}), Region(10, 2, 4, {1}), Region(12, 10, 4, {1})}, 2, 2),
+                "0+10:0 10+12:1")
+       | Expect("narrower neighbour",
+                MergeDamagedRegions({Region(0, 10, 4, {0}), Region(10, 2, 4, {1}), Region(12, 4, 4, {2})}, 2, 2),
+                "0+10:0 10+6:12");
+}
+
+// Regions which erase nothing are left out, neither counted against the bound
+// nor joined, and two regions either side of one join across it
+int test12() {
+  const std::vector<DamageRegion> regions = {Region(0, 4, 4, {0}), Region(4, 2, 4, {}), Region(6, 1, 4, {1}),
+                                             Region(7, 9, 4, {})};
+
+  return Expect("bound", MergeDamagedRegions(regions, 4, 3), "0+4:0 6+1:1")
+       | Expect("across a gap", MergeDamagedRegions(regions, 4, 1), "0+7:01")
+       | Expect("gaps not counted",
+                MergeDamagedRegions({Region(0, 2, 4, {0}), Region(2, 6, 4, {}), Region(8, 2, 4, {1}),
+                                     Region(10, 2, 4, {}), Region(12, 4, 4, {2})}, 2, 2),
+                "0+10:01 12+4:2");
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -181,6 +236,26 @@ int main() {
   }
   if (test8()) {
     std::cerr << "FAILED: test8" << std::endl;
+    return 1;
+  }
+
+  if (test9()) {
+    std::cerr << "FAILED: test9" << std::endl;
+    return 1;
+  }
+
+  if (test10()) {
+    std::cerr << "FAILED: test10" << std::endl;
+    return 1;
+  }
+
+  if (test11()) {
+    std::cerr << "FAILED: test11" << std::endl;
+    return 1;
+  }
+
+  if (test12()) {
+    std::cerr << "FAILED: test12" << std::endl;
     return 1;
   }
 
