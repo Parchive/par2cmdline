@@ -239,10 +239,11 @@ public:
     fullhash = _fullhash;
   }
 
-  // Whether the recovery data covers what the last scan found missing
+  // Whether the recovery data covers what the last scan found missing. With
+  // damaged ranges the repair works out for itself whether it falls short.
   bool CanRepair(void) const
   {
-    return recoverypacketmap.size() >= missingblockcount;
+    return recoverypacketmap.size() >= missingblockcount || !damagedranges.empty();
   }
 
   Result Scan(const std::string &filename, const size_t memorylimit,
@@ -391,6 +392,7 @@ struct Par2Verifier::State
   , par2files()
   , scannedfiles()
   , knownblocks()
+  , damagedranges()
   , verified(false)
   , scanned(false)
   , repaired(false)
@@ -416,6 +418,7 @@ struct Par2Verifier::State
   std::vector<std::pair<std::string, bool> > par2files;
   std::set<std::string> scannedfiles;
   std::map<std::string, std::vector<KnownBlock> > knownblocks;
+  std::map<std::string, std::vector<Par2ByteRange> > damagedranges;
   bool verified;
   bool scanned;
   bool repaired;
@@ -454,6 +457,9 @@ void Par2Verifier::Restart(void)
   {
     impl->SetKnownBlocks(kb->first, kb->second);
   }
+
+  for (const auto &dr : state->damagedranges)
+    impl->SetDamagedRanges(dr.first, dr.second);
 
   for (const auto &par2file : state->par2files)
   {
@@ -789,6 +795,29 @@ std::map<std::string, std::vector<KnownBlock> > Par2Verifier::GetKnownBlocks(voi
   return state->knownblocks;
 }
 
+bool Par2Verifier::SetDamagedRanges(const std::string &filename,
+                                    const std::vector<Par2ByteRange> &ranges)
+{
+  std::lock_guard<std::mutex> lock(state->workmutex);
+
+  if (!impl->SetDamagedRanges(filename, ranges))
+    return false;
+
+  if (ranges.empty())
+    state->damagedranges.erase(filename);
+  else
+    state->damagedranges[filename] = ranges;
+
+  return true;
+}
+
+std::map<std::string, std::vector<Par2ByteRange> > Par2Verifier::GetDamagedRanges(void) const
+{
+  std::lock_guard<std::mutex> lock(state->workmutex);
+
+  return state->damagedranges;
+}
+
 Result Par2Verifier::Verify(const std::vector<std::string> &extrafiles)
 {
   std::lock_guard<std::mutex> lock(state->workmutex);
@@ -903,9 +932,19 @@ try
     impl->SetKnownBlocks(kb.first, std::vector<KnownBlock>());
   state->knownblocks.clear();
 
+  // and every damaged range, once the repair has used them
+  auto damagedranges = std::move(state->damagedranges);
+  state->damagedranges.clear();
+
   state->repaired = true;
 
   const Result result = impl->Rebuild(state->memorylimit, state->nthreads, state->filethreads, verifyafter, state->inplacerepair);
+
+  impl->ForgetDamagedRanges();
+
+  // A repair found not possible has written nothing, and keeps the ranges
+  if (result == eRepairNotPossible)
+    state->damagedranges = std::move(damagedranges);
 
   // A repair which only renames files writes nothing to read back
   state->readback = result == eSuccess

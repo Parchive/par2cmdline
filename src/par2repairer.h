@@ -107,6 +107,18 @@ public:
   // describes it with a different number of blocks.
   bool SetKnownBlocks(const std::string &filename, const std::vector<KnownBlock> &blocks);
 
+  // Accept the caller's word on which bytes of the named file are damaged. A
+  // block the verify does not find is then rebuilt only within its ranges,
+  // when its file is repaired in place. An empty vector forgets what was said
+  // about the file.
+  //
+  // False when the set is known and does not describe a file of that name.
+  bool SetDamagedRanges(const std::string &filename, const std::vector<Par2ByteRange> &ranges);
+  void ForgetDamagedRanges(void) {damagedranges.clear();}
+
+  // Whether a range the caller gave lies within the file
+  bool HasDamagedRange(const Par2RepairerSourceFile *sourcefile) const;
+
 protected:
   // Steps in verifying and repairing files:
 
@@ -307,6 +319,9 @@ protected:
   // Tell the observer of each file the repair has written in full
   void ReportWritten(void);
 
+  // The bytes the regions of the repair wrote to a file
+  u64 WrittenBytes(const DiskFile *targetfile) const;
+
   // Open for update the damaged files which can be repaired in place
   void OpenInPlaceTargetFiles(void);
 
@@ -330,23 +345,28 @@ protected:
     u64                     length;
     std::vector<bool>       present;       // Whether each source block is read here or rebuilt
     std::vector<DataBlock*> inputblocks;   // Which DataBlocks will be read from disk
-    std::vector<DataBlock*> copyblocks;    // Which DataBlocks will be copied back to disk
+    std::vector<DataBlock*> copyblocks;    // Which DataBlocks will be copied back to disk, null for none
     std::vector<DataBlock*> outputblocks;  // Which DataBlocks have to be calculated using RS
     const ErasureSolution  *solution;      // How the output blocks are rebuilt
   };
 
   // Divide the blocks into the regions a repair works through, and work out
   // which blocks each reads, which it copies directly to the output, and which
-  // it rebuilds.
+  // it rebuilds. A block not found in a file repaired in place, which a range
+  // of that file touches, is rebuilt only in the regions its ranges cover.
   void PlanRegions(void);
 
-  // Solve the Reed Solomon matrix for a region, and add the recovery blocks it
-  // uses to those it reads.
-  Result SolveRegion(RepairRegion &region);
+  // Solve the Reed Solomon matrix for a region, offering the erasures to the
+  // processor when there is one, and add the recovery blocks it uses to those
+  // it reads.
+  Result SolveRegion(RepairRegion &region, Processor *offeredto);
 
   // Allocate memory buffers for reading and writing data to disk, for up to
   // outputcount blocks rebuilt at once.
   bool AllocateBuffers(size_t memorylimit, u32 outputcount);
+
+  // Build the processor for chunks of the size AllocateBuffers chose
+  bool BuildProcessor(size_t memorylimit, u32 outputcount);
 
   // Read source data, process it through the RS matrix and write it to disk.
   bool ProcessData(const RepairRegion &region, u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress);
@@ -384,6 +404,9 @@ protected:
 
   // Blocks the caller has vouched for, keyed by the name the set records
   std::map<std::string, std::vector<KnownBlock> > knownblocks;
+
+  // Byte ranges the caller says are damaged, keyed by the name the set records
+  std::map<std::string, std::vector<Par2ByteRange> > damagedranges;
 
   // The source files by the name each has on this system
   std::map<std::string, Par2RepairerSourceFile*> sourcefilesbyname;
@@ -465,7 +488,7 @@ protected:
   u32                       missingfilecount;        // How many files are completely missing
 
   std::vector<RepairRegion> regions;                 // What a repair works through, in order
-  ErasureSolutions          erasuresolutions;        // The matrix for each erased set, cleared when a processor is built
+  ErasureSolutions          erasuresolutions;        // The matrix for each erased set
 
   ReedSolomon<Galois16>     rs;                      // Multiplies for the reference processor
 

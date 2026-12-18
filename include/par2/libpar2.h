@@ -209,6 +209,14 @@ typedef enum KnownBlock
 } KnownBlock;
 
 
+// A run of bytes in a file, for SetDamagedRanges
+struct Par2ByteRange
+{
+  u64 offset{};          // From the start of the file
+  u64 length{};
+};
+
+
 // How much detail of the work the observer is given through OnDetail, each
 // level taking in those below it
 typedef enum Verbosity
@@ -576,6 +584,43 @@ public:
   // What SetKnownBlocks has been told and not since forgotten, by the name it
   // was given.
   std::map<std::string, std::vector<KnownBlock> > GetKnownBlocks(void) const;
+
+  // Tell the repair which bytes of the named file are damaged, so that a block
+  // damaged only in part costs a recovery block only where its damage lies.
+  // The name is the one the set records, as for SetKnownBlocks.
+  //
+  // A block the verify does not find, and which a range touches, is rebuilt
+  // only within its ranges, and is read like a block that was found everywhere
+  // else. A repair then needs as many recovery blocks as the most blocks
+  // damaged at any one offset within a block, rather than one for every
+  // damaged block. Ranges are rounded out to whole 16 bit words and clipped to
+  // the length of the file. A block which is found ignores its ranges, and one
+  // not found which no range touches is rebuilt whole.
+  //
+  // Only the damaged ranges are written, so this applies only to a file
+  // repaired in place. While in-place repair is off, for a file which cannot
+  // be repaired in place, and while data skipping is on, the blocks the ranges
+  // touch are rebuilt whole, as they would be without them.
+  //
+  // An empty vector forgets what was said about the file. False when the set
+  // is already known and does not describe a file of that name, in which case
+  // nothing is remembered. Before a PAR2 file has been added there is nothing
+  // to check the name against and it is taken as given.
+  //
+  // Verify and GetVerifyResult still count each damaged block as missing
+  // whole, so Repair can succeed where Verify returned eRepairNotPossible.
+  // Repair returns eRepairNotPossible, having written nothing, when a region
+  // still needs more recovery blocks than there are.
+  //
+  // The ranges are trusted without being verified. They may say more is
+  // damaged than is, which only rebuilds those bytes as they were, but must not
+  // say less. A repair forgets everything said here, other than one found not
+  // possible.
+  bool SetDamagedRanges(const std::string &filename, const std::vector<Par2ByteRange> &ranges);
+
+  // What SetDamagedRanges has been told and not since forgotten, by the name it
+  // was given.
+  std::map<std::string, std::vector<Par2ByteRange> > GetDamagedRanges(void) const;
 
   // Memory in bytes that the work may use for its buffers, the -m option, which
   // the command line takes in megabytes. Zero selects the default, an eighth of

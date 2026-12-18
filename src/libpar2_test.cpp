@@ -1969,6 +1969,371 @@ int test22() {
   return failed;
 }
 
+// A file of 8 blocks of 4096 bytes, with three recovery volumes of one block
+// each, and the damage reported in three of its blocks, two of them at the same
+// offsets within a block
+struct RangedSet {
+  explicit RangedSet(const std::string &name)
+  : name(name)
+  , datafile(name + ".data")
+  {
+    Clean();
+
+    for (int i = 0; i < 8 * 4096; ++i)
+      original.push_back((char)(i * 31 + i / 256 + i / 4099));
+
+    {
+      std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+      data.write(original.data(), original.size());
+    }
+
+    created = eSuccess;
+    for (u32 firstblock = 0; firstblock < 3 && created == eSuccess; ++firstblock) {
+      Par2Creator creator("");
+      creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+      creator.SetBlockSize(4096);
+      creator.SetRecoveryBlockCount(1);
+      creator.SetFirstRecoveryBlock(firstblock);
+
+      remove((name + ".par2").c_str());
+      created = creator.Create(name);
+    }
+
+    ranges = {{1 * 4096 + 100, 100}, {3 * 4096 + 150, 100}, {5 * 4096 + 3000, 100}};
+  }
+
+  ~RangedSet() {Clean();}
+
+  void Clean() {
+    for (const std::string &leftover : {datafile, datafile + ".1", name + ".par2", name + ".vol0+1.par2",
+                                        name + ".vol1+1.par2", name + ".vol2+1.par2"})
+      remove(leftover.c_str());
+  }
+
+  // Flip every byte of the ranges
+  void Damage(const std::vector<Par2ByteRange> &damage) {
+    std::fstream data(datafile, std::ios::binary | std::ios::in | std::ios::out);
+    for (const auto &range : damage) {
+      for (u64 offset = range.offset; offset < range.offset + range.length; ++offset) {
+        data.seekg(offset);
+        const char byte = (char)data.get();
+        data.seekp(offset);
+        data.put((char)(byte ^ 0xff));
+      }
+    }
+  }
+
+  // Add the index file and the first recovery volumes
+  Result Add(Par2Verifier &verifier, u32 volumes) {
+    Result result = verifier.AddPar2File(name + ".par2", false);
+    for (u32 volume = 0; volume < volumes && result == eSuccess; ++volume)
+      result = verifier.AddPar2File(name + ".vol" + std::to_string(volume) + "+1.par2", false);
+    return result;
+  }
+
+  std::vector<char> Read() const {
+    std::ifstream data(datafile, std::ifstream::in | std::ifstream::binary);
+    return std::vector<char>((std::istreambuf_iterator<char>(data)), std::istreambuf_iterator<char>());
+  }
+
+  std::string name;
+  std::string datafile;
+  std::vector<char> original;
+  std::vector<Par2ByteRange> ranges;
+  Result created;
+};
+
+// Ranges in two files of 8 blocks, each with two blocks damaged at one offset,
+// repaired in place from two recovery blocks. The second file's blocks do not
+// start at block 0 of the set, so its ranges are placed by its own first block.
+static int RepairRangesInTwoFiles(const std::string &name) {
+  const std::vector<std::string> datafiles = {name + ".a", name + ".b"};
+  const std::vector<std::string> leftovers = {datafiles[0], datafiles[1], datafiles[0] + ".1", datafiles[1] + ".1",
+                                              name + ".par2", name + ".vol0+1.par2", name + ".vol1+1.par2"};
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  std::vector<std::vector<char> > originals(2);
+  for (size_t file = 0; file < 2; ++file) {
+    for (int i = 0; i < 8 * 4096; ++i)
+      originals[file].push_back((char)(i * 31 + i / 256 + i / 4099 + (int)file * 7));
+    std::ofstream data(datafiles[file], std::ofstream::out | std::ofstream::binary);
+    data.write(originals[file].data(), originals[file].size());
+  }
+
+  Result result = eSuccess;
+  for (u32 firstblock = 0; firstblock < 2 && result == eSuccess; ++firstblock) {
+    Par2Creator creator("");
+    creator.SetSourceFiles(datafiles);
+    creator.SetBlockSize(4096);
+    creator.SetRecoveryBlockCount(1);
+    creator.SetFirstRecoveryBlock(firstblock);
+
+    remove((name + ".par2").c_str());
+    result = creator.Create(name);
+  }
+
+  const std::vector<std::vector<Par2ByteRange> > ranges = {{{1 * 4096 + 100, 100}, {3 * 4096 + 100, 100}},
+                                                           {{2 * 4096 + 3000, 100}, {5 * 4096 + 3000, 100}}};
+  for (size_t file = 0; file < 2 && result == eSuccess; ++file) {
+    std::fstream data(datafiles[file], std::ios::binary | std::ios::in | std::ios::out);
+    for (const auto &range : ranges[file]) {
+      for (u64 offset = range.offset; offset < range.offset + range.length; ++offset) {
+        data.seekp(offset);
+        data.put((char)(originals[file][offset] ^ 0xff));
+      }
+    }
+  }
+
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  if (result == eSuccess)
+    result = verifier.AddPar2File(name + ".par2", true);
+  for (size_t file = 0; file < 2 && result == eSuccess; ++file) {
+    if (!verifier.SetDamagedRanges(datafiles[file], ranges[file]))
+      result = eLogicError;
+  }
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  int failed = 0;
+  if (result != eSuccess) {
+    std::cerr << "repairing two files with ranges returned " << result << std::endl;
+    failed = 1;
+  } else {
+    for (size_t file = 0; file < 2; ++file) {
+      std::ifstream data(datafiles[file], std::ifstream::in | std::ifstream::binary);
+      if (std::vector<char>((std::istreambuf_iterator<char>(data)), std::istreambuf_iterator<char>()) != originals[file]) {
+        std::cerr << "repairing two files with ranges did not restore " << datafiles[file] << std::endl;
+        failed = 1;
+      }
+    }
+  }
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  return failed;
+}
+
+// Three blocks each damaged in one short range are repaired in place from two
+// recovery blocks, which ordinary repair says are not enough, as are ranges in
+// a set of two files
+int test23() {
+  RangedSet set("libpar2_test23");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  set.Damage(set.ranges);
+
+  int failed = 0;
+
+  {
+    Par2Verifier ordinary("");
+    ordinary.SetInPlaceRepair(true);
+    Result result = set.Add(ordinary, 2);
+    if (result == eSuccess)
+      result = ordinary.Verify();
+
+    Par2VerifyResult verified;
+    if (result != eRepairNotPossible || !ordinary.GetVerifyResult(&verified) || verified.missingblockcount != 3) {
+      std::cerr << "verifying without ranges returned " << result << std::endl;
+      failed = 1;
+    } else if (ordinary.Repair() != eRepairNotPossible) {
+      std::cerr << "repairing without ranges did not say it was not possible" << std::endl;
+      failed = 1;
+    }
+  }
+
+  class Written : public Par2Observer
+  {
+  public:
+    void OnFileDone(Phase phase, const Par2FileResult &result) override
+    {
+      if (phase == phWriting)
+        files.push_back(result);
+    }
+    std::vector<Par2FileResult> files;
+  };
+
+  Written written;
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  verifier.SetObserver(&written);
+  Result result = set.Add(verifier, 2);
+  if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  if (result != eSuccess) {
+    std::cerr << "repairing with ranges returned " << result << std::endl;
+    failed = 1;
+  } else if (set.Read() != set.original) {
+    std::cerr << "the file repaired with ranges does not match the original" << std::endl;
+    failed = 1;
+  } else if (std::ifstream(set.datafile + ".1").good()) {
+    std::cerr << "the file repaired with ranges was not repaired in place" << std::endl;
+    failed = 1;
+  } else if (written.files.size() != 1 || written.files[0].byteswritten != 300) {
+    std::cerr << "the repair with ranges did not report the 300 bytes it wrote" << std::endl;
+    failed = 1;
+  }
+
+  if (RepairRangesInTwoFiles("libpar2_test23b"))
+    failed = 1;
+
+  return failed;
+}
+
+// Bytes outside the ranges are not written: damage in a block with ranges
+// which no range names, at an offset where nothing is rebuilt, is left as it is
+int test24() {
+  RangedSet set("libpar2_test24");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  const u64 unreported = 1 * 4096 + 2000;
+  set.Damage(set.ranges);
+  set.Damage({{unreported, 1}});
+
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  Result result = set.Add(verifier, 2);
+  if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair(false);
+
+  std::vector<char> expected = set.original;
+  expected[unreported] = (char)(expected[unreported] ^ 0xff);
+
+  if (result != eSuccess) {
+    std::cerr << "repairing with ranges returned " << result << std::endl;
+    return 1;
+  }
+  if (set.Read() != expected) {
+    std::cerr << "repairing with ranges did not write exactly the ranges" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+// Without in-place repair, or with data skipping on, the blocks the ranges
+// touch are rebuilt whole: two recovery blocks are not enough and three are,
+// and a repair which falls short leaves the file as it was
+int test25() {
+  RangedSet set("libpar2_test25");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  set.Damage(set.ranges);
+  const std::vector<char> damaged = set.Read();
+
+  struct Case {
+    const char *name;
+    bool inplace;
+    bool skipping;
+    u32 volumes;
+    Result expected;
+  };
+  const Case cases[] = {
+    {"without in-place repair", false, false, 2, eRepairNotPossible},
+    {"with data skipping", true, true, 2, eRepairNotPossible},
+    {"without in-place repair and with a third recovery block", false, false, 3, eSuccess},
+    {"with data skipping and a third recovery block", true, true, 3, eSuccess},
+  };
+
+  for (const Case &test : cases) {
+    Par2Verifier verifier("");
+    verifier.SetInPlaceRepair(test.inplace);
+    verifier.SetDataSkipping(test.skipping);
+    Result result = set.Add(verifier, test.volumes);
+    if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+      result = eLogicError;
+    if (result == eSuccess || result == eRepairNotPossible)
+      result = verifier.Verify();
+    if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+      result = verifier.Repair();
+
+    if (result != test.expected) {
+      std::cerr << "repairing " << test.name << " returned " << result << std::endl;
+      return 1;
+    }
+
+    const bool backup = std::ifstream(set.datafile + ".1").good();
+    if (test.expected == eSuccess && (set.Read() != set.original || !backup)) {
+      std::cerr << "repairing " << test.name << " did not write a new copy of the original" << std::endl;
+      return 1;
+    }
+    if (test.expected != eSuccess && (set.Read() != damaged || backup)) {
+      std::cerr << "repairing " << test.name << " did not leave the file as it was" << std::endl;
+      return 1;
+    }
+    if (test.expected != eSuccess && verifier.GetDamagedRanges().size() != 1) {
+      std::cerr << "repairing " << test.name << " forgot the ranges" << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+// Ranges naming a file the set does not describe are refused, and a repair
+// forgets the ranges it was given
+int test26() {
+  RangedSet set("libpar2_test26");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  set.Damage(set.ranges);
+
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  Result result = set.Add(verifier, 2);
+  if (result != eSuccess) {
+    std::cerr << "adding the set returned " << result << std::endl;
+    return 1;
+  }
+
+  if (verifier.SetDamagedRanges("libpar2_test26.other", set.ranges) || !verifier.GetDamagedRanges().empty()) {
+    std::cerr << "ranges naming a file the set does not describe were taken" << std::endl;
+    return 1;
+  }
+
+  if (!verifier.SetDamagedRanges(set.datafile, set.ranges) || verifier.GetDamagedRanges().size() != 1) {
+    std::cerr << "ranges naming the set's file were not taken" << std::endl;
+    return 1;
+  }
+
+  result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+    result = verifier.Repair();
+
+  if (result != eSuccess || !verifier.GetDamagedRanges().empty()) {
+    std::cerr << "repairing returned " << result << " and kept " << verifier.GetDamagedRanges().size()
+              << " files' ranges" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2057,6 +2422,26 @@ int main() {
 
   if (test22()) {
     std::cerr << "FAILED: test22" << std::endl;
+    return 1;
+  }
+
+  if (test23()) {
+    std::cerr << "FAILED: test23" << std::endl;
+    return 1;
+  }
+
+  if (test24()) {
+    std::cerr << "FAILED: test24" << std::endl;
+    return 1;
+  }
+
+  if (test25()) {
+    std::cerr << "FAILED: test25" << std::endl;
+    return 1;
+  }
+
+  if (test26()) {
+    std::cerr << "FAILED: test26" << std::endl;
     return 1;
   }
 
