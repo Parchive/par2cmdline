@@ -523,12 +523,16 @@ public:
   bool GetFileInfo(std::vector<Par2FileInfo> *files) const;
 
   // The CRC32 the set records for each block of the named file, one entry per
-  // block starting at block 0. The name is the filename field of Par2FileInfo.
+  // block starting at block 0, and when md5s is given the MD5 it records for
+  // each block too, in block order. The name is the filename field of
+  // Par2FileInfo. A short last block is hashed with the zeros that pad it out
+  // to the block size.
   //
   // False when the set does not describe that file, or describes it without a
   // verification packet, as it does a file it cannot recover.
   bool GetBlockChecksums(const std::string &filename,
-                         std::vector<u32> *crcs) const;
+                         std::vector<u32> *crcs,
+                         std::vector<std::array<u8, 16> > *md5s = 0) const;
 
   // Which blocks of the named file the last verify found in that file at their
   // own offsets, one entry per block starting at block 0. The name is the
@@ -578,8 +582,10 @@ public:
   // to check the name against and it is taken as given.
   //
   // The blocks are trusted without being verified. A block said to be present
-  // which is not intact will silently produce incorrect output, and one said
-  // to be missing which is intact costs a recovery block to rebuild. A repair
+  // which is not intact goes unnoticed when nothing is repaired. Otherwise it
+  // produces incorrect output, which the read-back after the repair finds as
+  // eRepairFailed (see Repair); with verifyafter off nothing does. One said to
+  // be missing which is intact costs a recovery block to rebuild. A repair
   // forgets everything said here, since the files it describes may be
   // rewritten.
   bool SetKnownBlocks(const std::string &filename, const std::vector<KnownBlock> &blocks);
@@ -618,10 +624,21 @@ public:
   // recoveryblocksneeded only when a file it counted as repaired in place
   // turns out not to be, as when it cannot be opened for writing.
   //
-  // The ranges are trusted without being verified. They may say more is
-  // damaged than is, which only rebuilds those bytes as they were, but must not
-  // say less. A repair forgets everything said here, other than one found not
-  // possible.
+  // The ranges are trusted without being verified, as the blocks given to
+  // SetKnownBlocks are. They may say more is damaged than is, which only
+  // rebuilds those bytes as they were, but must not say less. Damage no range
+  // names, in a block a range touches, is read as if it were intact, so it
+  // stays in the file, and the blocks rebuilt at the same offsets within a
+  // block come out wrong there, those bytes that ranges said were damaged and
+  // were not included. A repair which reads
+  // back what it wrote, as Repair does by default, finds this and returns
+  // eRepairFailed; with verifyafter off nothing does. The caller can then
+  // check each block against the MD5 GetBlockChecksums gives, and repair again
+  // with those which do not match left kbUnknown and without their ranges. A
+  // caller able to check the bytes it holds before reporting ranges, as a
+  // downloader can each article against its own CRC32, avoids this.
+  //
+  // A repair forgets everything said here, other than one found not possible.
   bool SetDamagedRanges(const std::string &filename, const std::vector<Par2ByteRange> &ranges);
 
   // What SetDamagedRanges has been told and not since forgotten, by the name it
@@ -761,6 +778,13 @@ public:
   // result is eSuccess unless something went wrong along the way, and
   // GetVerifyResult still describes the state before the repair, except that
   // the files renamed into place are counted as complete.
+  //
+  // When blocks were vouched for through SetKnownBlocks, or damage reported
+  // through SetDamagedRanges, eRepairFailed most likely means that something
+  // said there was wrong. Both are forgotten by the repair. Verifying again
+  // and repairing works from what the files hold. Alternatively, check each
+  // block against the MD5 GetBlockChecksums gives, vouch again for those which
+  // match, and leave the rest kbUnknown without their ranges.
   Result Repair(const bool verifyafter = true);
 
   // Why the last call failed, refining the Result it returned. See ErrorCode

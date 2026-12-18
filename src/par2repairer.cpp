@@ -629,10 +629,14 @@ Par2RepairerSourceFile *Par2Repairer::FindSourceFile(const std::string &filename
   return sf->second;
 }
 
-// The CRC32 the set records for each block of a file
+// The CRC32 and MD5 the set records for each block of a file
 bool Par2Repairer::GetBlockChecksums(const std::string &filename,
-                                    std::vector<u32> *crcs) const
+                                    std::vector<u32> *crcs,
+                                    std::vector<std::array<u8, 16> > *md5s) const
 {
+  if (0 != md5s)
+    md5s->clear();
+
   if (0 == crcs)
     return false;
 
@@ -646,9 +650,20 @@ bool Par2Repairer::GetBlockChecksums(const std::string &filename,
 
   const u32 blockcount = verificationpacket->BlockCount();
   crcs->reserve(blockcount);
+  if (0 != md5s)
+    md5s->reserve(blockcount);
 
   for (u32 blocknumber=0; blocknumber<blockcount; ++blocknumber)
-    crcs->push_back(verificationpacket->VerificationEntry(blocknumber)->crc);
+  {
+    const FILEVERIFICATIONENTRY *entry = verificationpacket->VerificationEntry(blocknumber);
+    crcs->push_back(entry->crc);
+    if (0 != md5s)
+    {
+      std::array<u8, 16> md5;
+      memcpy(md5.data(), entry->hash.hash, md5.size());
+      md5s->push_back(md5);
+    }
+  }
 
   return true;
 }

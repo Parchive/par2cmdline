@@ -2435,6 +2435,158 @@ int test27() {
   return 0;
 }
 
+// The MD5 of a block of data, a short block padded out with zeros
+static std::array<u8, 16> BlockMD5(const std::vector<char> &data, u64 offset, u64 blocksize) {
+  const u64 length = std::min<u64>(blocksize, data.size() - offset);
+
+  MD5Context context;
+  context.Update(data.data() + offset, length);
+  context.Update(blocksize - length);
+  MD5Hash hash;
+  context.Final(hash);
+
+  std::array<u8, 16> md5;
+  memcpy(md5.data(), hash.hash, md5.size());
+  return md5;
+}
+
+// GetBlockChecksums gives the MD5 the set records for each block alongside its
+// CRC32, the short last block hashed with the zero padding that fills it out
+int test28() {
+  const std::string name = "libpar2_test28";
+  const std::string datafile = name + ".data";
+  const u64 blocksize = 4096;
+  const u64 filesize = 3 * blocksize + 1000;
+
+  std::vector<char> data;
+  for (u64 i = 0; i < filesize; ++i)
+    data.push_back((char)(i * 17 + i / 251));
+  {
+    std::ofstream out(datafile, std::ofstream::out | std::ofstream::binary);
+    out.write(data.data(), data.size());
+  }
+
+  int failed = 0;
+  {
+    Par2Creator creator("");
+    creator.SetSourceFiles(std::vector<std::string>(1, datafile));
+    creator.SetBlockSize(blocksize);
+    creator.SetRecoveryBlockCount(1);
+    Result result = creator.Create(name);
+
+    Par2Verifier verifier("");
+    if (result == eSuccess)
+      result = verifier.AddPar2File(name + ".par2", false);
+
+    std::vector<u32> crcs;
+    std::vector<std::array<u8, 16> > md5s;
+    if (result != eSuccess) {
+      std::cerr << "creating and adding returned " << result << std::endl;
+      failed = 1;
+    } else if (!verifier.GetBlockChecksums(datafile, &crcs, &md5s) || crcs.size() != 4 || md5s.size() != 4) {
+      std::cerr << "GetBlockChecksums did not give a CRC32 and an MD5 for each of the 4 blocks" << std::endl;
+      failed = 1;
+    } else {
+      for (u64 block = 0; block < 4; ++block) {
+        if (md5s[block] != BlockMD5(data, block * blocksize, blocksize)) {
+          std::cerr << "the MD5 of block " << block << " is not that of its padded bytes" << std::endl;
+          failed = 1;
+        }
+      }
+    }
+
+    std::vector<u32> crcsonly;
+    if (!verifier.GetBlockChecksums(datafile, &crcsonly) || crcsonly != crcs) {
+      std::cerr << "GetBlockChecksums without MD5s did not give the same CRC32s" << std::endl;
+      failed = 1;
+    }
+
+    md5s.assign(2, std::array<u8, 16>());
+    if (verifier.GetBlockChecksums(name + ".other", &crcs, &md5s) || !md5s.empty()) {
+      std::cerr << "GetBlockChecksums of a file not in the set did not clear the MD5s" << std::endl;
+      failed = 1;
+    }
+  }
+
+  for (const std::string &leftover : {datafile, name + ".par2", name + ".vol0+1.par2"})
+    remove(leftover.c_str());
+
+  return failed;
+}
+
+// Damage under-reported in a block with ranges is read as intact, so the block
+// rebuilt at the same offset comes out wrong too: the read-back reports the
+// repair as failed, the MD5s find the two wrong blocks, and a second repair
+// which vouches only for the rest and leaves those two kbUnknown restores the
+// file from the same two recovery blocks
+int test29() {
+  RangedSet set("libpar2_test29");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  set.Damage(set.ranges);
+  set.Damage({{1 * 4096 + 3050, 1}});
+
+  std::vector<KnownBlock> known;
+  {
+    Par2Verifier verifier("");
+    verifier.SetInPlaceRepair(true);
+    Result result = set.Add(verifier, 2);
+    if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+      result = eLogicError;
+    if (result == eSuccess || result == eRepairNotPossible)
+      result = verifier.Verify();
+    if (result == eSuccess || result == eRepairPossible || result == eRepairNotPossible)
+      result = verifier.Repair();
+
+    if (result != eRepairFailed) {
+      std::cerr << "repairing with under-reported ranges returned " << result << std::endl;
+      return 1;
+    }
+
+    std::vector<u32> crcs;
+    std::vector<std::array<u8, 16> > md5s;
+    if (!verifier.GetBlockChecksums(set.datafile, &crcs, &md5s) || md5s.size() != 8) {
+      std::cerr << "GetBlockChecksums did not give the 8 MD5s" << std::endl;
+      return 1;
+    }
+
+    const std::vector<char> written = set.Read();
+    for (size_t block = 0; block < md5s.size(); ++block)
+      known.push_back(md5s[block] == BlockMD5(written, block * 4096, 4096) ? kbPresent : kbUnknown);
+  }
+
+  const std::vector<KnownBlock> expected = {kbPresent, kbUnknown, kbPresent, kbPresent,
+                                            kbPresent, kbUnknown, kbPresent, kbPresent};
+  if (known != expected) {
+    std::cerr << "the MD5s did not find blocks 1 and 5 wrong after the failed repair" << std::endl;
+    return 1;
+  }
+
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  Result result = set.Add(verifier, 2);
+  if (result == eSuccess && !verifier.SetKnownBlocks(set.datafile, known))
+    result = eLogicError;
+  if (result == eSuccess || result == eRepairNotPossible)
+    result = verifier.Verify();
+  if (result == eSuccess || result == eRepairPossible)
+    result = verifier.Repair();
+
+  if (result != eSuccess) {
+    std::cerr << "repairing again with blocks 1 and 5 kbUnknown returned " << result << std::endl;
+    return 1;
+  }
+  if (set.Read() != set.original) {
+    std::cerr << "repairing again did not restore the original" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2548,6 +2700,16 @@ int main() {
 
   if (test27()) {
     std::cerr << "FAILED: test27" << std::endl;
+    return 1;
+  }
+
+  if (test28()) {
+    std::cerr << "FAILED: test28" << std::endl;
+    return 1;
+  }
+
+  if (test29()) {
+    std::cerr << "FAILED: test29" << std::endl;
     return 1;
   }
 

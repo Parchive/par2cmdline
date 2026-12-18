@@ -440,6 +440,9 @@ int main()
             "GetBlockChecksums");
       Check(crcs.size() == file.blockcount,
             "GetBlockChecksums one entry per block");
+      std::vector<std::array<par2::u8, 16> > md5s;
+      Check(verifier.GetBlockChecksums(file.filename, &crcs, &md5s) && md5s.size() == file.blockcount,
+            "GetBlockChecksums one MD5 per block");
     }
     {
       std::vector<par2::u32> crcs;
