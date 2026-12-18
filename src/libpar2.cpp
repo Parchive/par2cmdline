@@ -239,11 +239,10 @@ public:
     fullhash = _fullhash;
   }
 
-  // Whether the recovery data covers what the last scan found missing. With
-  // damaged ranges the repair works out for itself whether it falls short.
+  // Whether there are as many recovery blocks as a repair needs
   bool CanRepair(void) const
   {
-    return recoverypacketmap.size() >= missingblockcount || !damagedranges.empty();
+    return recoverypacketmap.size() >= RecoveryBlocksNeeded();
   }
 
   Result Scan(const std::string &filename, const size_t memorylimit,
@@ -449,6 +448,7 @@ void Par2Verifier::Restart(void)
   // was.
   impl->SetDataSkipping(state->skipdata, state->skipleaway);
   impl->SetFullHash(state->fullhash);
+  impl->SetInPlaceRepair(state->inplacerepair);
   impl->SetVerbosity(state->verbosity);
 
   for (std::map<std::string, std::vector<KnownBlock> >::const_iterator kb = state->knownblocks.begin();
@@ -617,6 +617,8 @@ void Par2Verifier::SetInPlaceRepair(const bool enabled)
   std::lock_guard<std::mutex> lock(state->workmutex);
 
   state->inplacerepair = enabled;
+
+  impl->SetInPlaceRepair(state->inplacerepair);
 }
 
 void Par2Verifier::SetVerbosity(const Verbosity verbosity)

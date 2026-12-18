@@ -310,6 +310,9 @@ struct Par2VerifyResult
   u32 availableblockcount{};    // Data blocks found
   u32 missingblockcount{};      // Data blocks that would have to be rebuilt
   u32 recoveryblockcount{};     // Recovery blocks available to rebuild them
+  u32 recoveryblocksneeded{};   // Recovery blocks a repair needs, which is
+                                // missingblockcount unless damaged ranges
+                                // make it fewer
   bool extrafilesskipped{};     // Extra files that exist, other than PAR2 files
                                 // and the set's own files, were not searched
 };
@@ -607,10 +610,13 @@ public:
   // nothing is remembered. Before a PAR2 file has been added there is nothing
   // to check the name against and it is taken as given.
   //
-  // Verify and GetVerifyResult still count each damaged block as missing
-  // whole, so Repair can succeed where Verify returned eRepairNotPossible.
+  // Verify and GetVerifyResult still count each damaged block in
+  // missingblockcount, and give the most blocks damaged at any one offset as
+  // recoveryblocksneeded, which is known before any recovery block is held.
   // Repair returns eRepairNotPossible, having written nothing, when a region
-  // still needs more recovery blocks than there are.
+  // needs more recovery blocks than there are, which can be more than
+  // recoveryblocksneeded only when a file it counted as repaired in place
+  // turns out not to be, as when it cannot be opened for writing.
   //
   // The ranges are trusted without being verified. They may say more is
   // damaged than is, which only rebuilds those bytes as they were, but must not
@@ -648,7 +654,8 @@ public:
   // Write the rebuilt blocks of a damaged file back into it, the -i option,
   // rather than writing a new copy. A file which cannot be repaired that way is
   // written as a new copy, with wcNotRepairedInPlace saying why, as is every
-  // file while data skipping is on. Applies to Repair.
+  // file while data skipping is on. Applies to Repair, and to the
+  // recoveryblocksneeded GetVerifyResult gives.
   void SetInPlaceRepair(const bool enabled);
 
   // How much detail of the work the observer is given through OnDetail. None
@@ -698,12 +705,13 @@ public:
   Result VerifyFile(const std::string &filename);
 
   // The numbers behind the last Verify, except that recoveryblockcount counts
-  // every recovery block added so far, from PAR2 files added since included. A
-  // repair is possible when recoveryblockcount is at least missingblockcount,
-  // and needs missingblockcount - recoveryblockcount more blocks when it is not,
-  // so once another volume has been added this says whether a repair has become
-  // possible without the data files being read again. False until something
-  // has been verified.
+  // every recovery block added so far, from PAR2 files added since included,
+  // and recoveryblocksneeded follows the damaged ranges and in-place repair as
+  // they stand now. A repair is possible when recoveryblockcount is at least
+  // recoveryblocksneeded, and needs recoveryblocksneeded - recoveryblockcount
+  // more blocks when it is not, so once another volume has been added this says
+  // whether a repair has become possible without the data files being read
+  // again. False until something has been verified.
   bool GetVerifyResult(Par2VerifyResult *result) const;
 
   // The damaged files a repair renamed out of the way, which is what par2's

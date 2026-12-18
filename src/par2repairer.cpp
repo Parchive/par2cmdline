@@ -91,6 +91,7 @@ Par2Repairer::Par2Repairer(const Backends &backends)
   extrafilesskipped = false;
   skipdata = false;
   skipleaway = 0;
+  inplacerepair = false;
   inplacewritten = false;
   anyvouched = false;
 
@@ -331,7 +332,7 @@ Result Par2Repairer::ScanFile(const std::string &filename, const std::string &ba
 
 bool Par2Repairer::ExtraFilesNeeded(void) const
 {
-  if (recoverypacketmap.size() < missingblockcount)
+  if (recoverypacketmap.size() < RecoveryBlocksNeeded())
     return true;
 
   // A file missing under its own name or with nothing found may be among the
@@ -353,7 +354,7 @@ Result Par2Repairer::ScanOutcome(void)
 {
   UpdateVerificationResults();
 
-  if (recoverypacketmap.size() < missingblockcount)
+  if (recoverypacketmap.size() < RecoveryBlocksNeeded())
     return eRepairNotPossible;
 
   if (completefilecount < mainpacket->RecoverableFileCount())
@@ -799,6 +800,7 @@ bool Par2Repairer::GetVerifyResult(Par2VerifyResult *result) const
   result->availableblockcount = availableblockcount;
   result->missingblockcount = missingblockcount;
   result->recoveryblockcount = (u32)recoverypacketmap.size();
+  result->recoveryblocksneeded = RecoveryBlocksNeeded();
   result->extrafilesskipped = extrafilesskipped;
 
   return true;
@@ -3530,12 +3532,14 @@ static bool AtOwnOffset(const DataBlock &block, const DiskFile *targetfile, cons
   return block.IsSet() && block.GetDiskFile() == targetfile && block.GetOffset() == (u64)blocknumber * blocksize;
 }
 
-// Open for update each damaged file which holds no data but its own blocks at
-// their own offsets, with target blocks for only the blocks it is missing
-void Par2Repairer::OpenInPlaceTargetFiles(void)
+// Each damaged file of the set a repair could write into, and why it cannot be
+// repaired in place, empty where it can
+std::vector<Par2Repairer::InPlaceCandidate> Par2Repairer::InPlaceCandidates(void) const
 {
+  std::vector<InPlaceCandidate> candidates;
+
   if (!blocksallocated)
-    return;
+    return candidates;
 
   const u32 recoverable = mainpacket->RecoverableFileCount();
 
@@ -3590,7 +3594,6 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
     }
 
     std::string reason;
-    std::string openfailure;
     if (skipdata)
       reason = "data skipping may have missed some of its blocks";
     else if (targetfile->FileSize() != filesize)
@@ -3605,7 +3608,26 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
       reason = "its blocks are intact but the file as a whole does not match";
     else if (blockstowrite == sourcefile->BlockCount() && !HasDamagedRange(sourcefile))
       reason = "none of its blocks were found in it";
-    else if (!targetfile->OpenForUpdate(&openfailure))
+
+    candidates.push_back(InPlaceCandidate{sourcefile, reason});
+  }
+
+  return candidates;
+}
+
+// Open for update each damaged file which holds no data but its own blocks at
+// their own offsets, with target blocks for only the blocks it is missing
+void Par2Repairer::OpenInPlaceTargetFiles(void)
+{
+  for (const auto &candidate : InPlaceCandidates())
+  {
+    Par2RepairerSourceFile *sourcefile = candidate.sourcefile;
+    DiskFile *targetfile = sourcefile->GetTargetFile();
+    const u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
+
+    std::string reason = candidate.refusal;
+    std::string openfailure;
+    if (reason.empty() && !targetfile->OpenForUpdate(&openfailure))
       reason = "it could not be opened for writing: " + openfailure;
 
     std::string path;
@@ -3621,7 +3643,7 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
       continue;
     }
 
-    sb = sourcefile->SourceBlocks();
+    std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
     std::vector<DataBlock>::iterator tb = sourcefile->TargetBlocks();
     for (u32 blocknumber=0; blocknumber<sourcefile->BlockCount(); ++blocknumber, ++sb, ++tb)
     {
@@ -3875,13 +3897,9 @@ bool Par2Repairer::CreateTargetFiles(void)
   return true;
 }
 
-// Divide the blocks into the regions a repair works through, and work out
-// which blocks each reads, which it copies directly to the output, and which
-// it rebuilds.
-void Par2Repairer::PlanRegions(void)
+// Cut the blocks into regions, by the ranges of the files among inplace
+std::vector<DamageRegion> Par2Repairer::DamagedRegionsFor(const std::set<DiskFile*> &inplace) const
 {
-  regions.clear();
-
   std::vector<bool> found;
   found.reserve(sourceblockcount);
   for (const DataBlock &sourceblock : sourceblocks)
@@ -3891,7 +3909,7 @@ void Par2Repairer::PlanRegions(void)
   std::vector<DamagedFile> files;
   for (const Par2RepairerSourceFile *sourcefile : sourcefiles)
   {
-    if (0 == sourcefile || 0 == inplacefiles.count(sourcefile->GetTargetFile()))
+    if (0 == sourcefile || 0 == inplace.count(sourcefile->GetTargetFile()))
       continue;
 
     auto dr = damagedranges.find(sourcefile->FileName());
@@ -3905,7 +3923,38 @@ void Par2Repairer::PlanRegions(void)
     files.push_back(std::move(file));
   }
 
-  std::vector<DamageRegion> planned = PlanDamagedRegions(blocksize, found, files);
+  return PlanDamagedRegions(blocksize, found, files);
+}
+
+// The recovery blocks a repair needs: the most blocks erased in any one region
+// of the files a repair in place would write into
+u32 Par2Repairer::RecoveryBlocksNeeded(void) const
+{
+  if (damagedranges.empty() || !inplacerepair || !blocksallocated)
+    return missingblockcount;
+
+  std::set<DiskFile*> inplace;
+  for (const auto &candidate : InPlaceCandidates())
+  {
+    if (candidate.refusal.empty())
+      inplace.insert(candidate.sourcefile->GetTargetFile());
+  }
+
+  u32 needed = 0;
+  for (const DamageRegion &region : DamagedRegionsFor(inplace))
+    needed = std::max(needed, (u32)std::count(region.present.begin(), region.present.end(), false));
+
+  return needed;
+}
+
+// Divide the blocks into the regions a repair works through, and work out
+// which blocks each reads, which it copies directly to the output, and which
+// it rebuilds.
+void Par2Repairer::PlanRegions(void)
+{
+  regions.clear();
+
+  std::vector<DamageRegion> planned = DamagedRegionsFor(inplacefiles);
 
   for (DamageRegion &damage : planned)
   {
@@ -3922,7 +3971,7 @@ void Par2Repairer::PlanRegions(void)
       {
         region.outputblocks.push_back(&targetblocks[index]);
       }
-      else if (found[index])
+      else if (sourceblocks[index].IsSet())
       {
         // The block is read as input, and might also need to be copied
         region.inputblocks.push_back(&sourceblocks[index]);

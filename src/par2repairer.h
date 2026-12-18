@@ -119,6 +119,13 @@ public:
   // Whether a range the caller gave lies within the file
   bool HasDamagedRange(const Par2RepairerSourceFile *sourcefile) const;
 
+  // Whether a repair writes into the damaged files
+  void SetInPlaceRepair(const bool _inplacerepair) {inplacerepair = _inplacerepair;}
+
+  // The recovery blocks a repair needs, which is missingblockcount unless
+  // ranges reduce it
+  u32 RecoveryBlocksNeeded(void) const;
+
 protected:
   // Steps in verifying and repairing files:
 
@@ -322,6 +329,15 @@ protected:
   // The bytes the regions of the repair wrote to a file
   u64 WrittenBytes(const DiskFile *targetfile) const;
 
+  // A damaged file a repair could write into, and why it cannot be repaired
+  // in place, empty where it can
+  struct InPlaceCandidate
+  {
+    Par2RepairerSourceFile *sourcefile;
+    std::string             refusal;
+  };
+  std::vector<InPlaceCandidate> InPlaceCandidates(void) const;
+
   // Open for update the damaged files which can be repaired in place
   void OpenInPlaceTargetFiles(void);
 
@@ -355,6 +371,9 @@ protected:
   // it rebuilds. A block not found in a file repaired in place, which a range
   // of that file touches, is rebuilt only in the regions its ranges cover.
   void PlanRegions(void);
+
+  // Cut the blocks into regions, by the ranges of the files among inplace
+  std::vector<DamageRegion> DamagedRegionsFor(const std::set<DiskFile*> &inplace) const;
 
   // Solve the Reed Solomon matrix for a region, offering the erasures to the
   // processor when there is one, and add the recovery blocks it uses to those
@@ -430,6 +449,7 @@ protected:
   bool                      fullhash;                // Should the whole of each file be hashed too
   bool                      extrafilesskipped;       // Whether the last verify left extra files unsearched
   bool                      anyvouched;              // Whether any blocks were vouched present through SetKnownBlocks
+  bool                      inplacerepair;           // Whether a repair will be in place
   bool                      inplacewritten;          // Whether a repair has started writing into files repaired in place
 
   bool                      firstpacket;             // Whether or not a valid packet has been found.

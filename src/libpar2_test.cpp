@@ -2334,6 +2334,107 @@ int test26() {
   return 0;
 }
 
+// The verify result says how many recovery blocks a repair needs before any are
+// held: the most blocks damaged at one offset with ranges, two here, and every
+// missing block without them, and holding that many makes the repair possible
+int test27() {
+  RangedSet set("libpar2_test27");
+  if (set.created != eSuccess) {
+    std::cerr << "creating returned " << set.created << std::endl;
+    return 1;
+  }
+
+  set.Damage(set.ranges);
+
+  struct Case {
+    const char *name;
+    bool inplace;
+    bool ranges;
+    u32 needed;
+  };
+  const Case cases[] = {
+    {"without ranges", true, false, 3},
+    {"without in-place repair", false, true, 3},
+    {"with ranges", true, true, 2},
+  };
+
+  for (const Case &test : cases) {
+    Par2Verifier verifier("");
+    verifier.SetInPlaceRepair(test.inplace);
+    Result result = set.Add(verifier, 0);
+    if (result == eSuccess && test.ranges && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+      result = eLogicError;
+    if (result == eSuccess)
+      result = verifier.Verify();
+
+    Par2VerifyResult verified;
+    if (result != eRepairNotPossible || !verifier.GetVerifyResult(&verified)) {
+      std::cerr << "verifying " << test.name << " with no recovery blocks returned " << result << std::endl;
+      return 1;
+    }
+    if (verified.missingblockcount != 3 || verified.recoveryblocksneeded != test.needed) {
+      std::cerr << "verifying " << test.name << " said " << verified.recoveryblocksneeded
+                << " recovery blocks are needed, not " << test.needed << std::endl;
+      return 1;
+    }
+
+    for (u32 volume = 0; volume < test.needed; ++volume) {
+      if (verifier.AddPar2File(set.name + ".vol" + std::to_string(volume) + "+1.par2", false) != eSuccess
+          || !verifier.GetVerifyResult(&verified)) {
+        std::cerr << "adding volume " << volume << " " << test.name << " failed" << std::endl;
+        return 1;
+      }
+      const bool enough = volume + 1 == test.needed;
+      if ((verified.recoveryblockcount >= verified.recoveryblocksneeded) != enough) {
+        std::cerr << "with " << volume + 1 << " recovery blocks " << test.name << " the result said "
+                  << verified.recoveryblocksneeded << " are needed" << std::endl;
+        return 1;
+      }
+    }
+
+    if (test.ranges && test.inplace && verifier.Verify() != eRepairPossible) {
+      std::cerr << "verifying " << test.name << " and enough recovery blocks did not say repair is possible"
+                << std::endl;
+      return 1;
+    }
+  }
+
+  // One recovery block short of the figure, the repair writes nothing
+  {
+    const std::vector<char> damaged = set.Read();
+    Par2Verifier verifier("");
+    verifier.SetInPlaceRepair(true);
+    Result result = set.Add(verifier, 1);
+    if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+      result = eLogicError;
+    if (result == eSuccess)
+      result = verifier.Verify();
+    if (result == eRepairNotPossible)
+      result = verifier.Repair();
+    if (result != eRepairNotPossible || set.Read() != damaged) {
+      std::cerr << "repairing with ranges and one recovery block returned " << result << std::endl;
+      return 1;
+    }
+  }
+
+  // Holding the figure for ranges, the repair succeeds
+  Par2Verifier verifier("");
+  verifier.SetInPlaceRepair(true);
+  Result result = set.Add(verifier, 2);
+  if (result == eSuccess && !verifier.SetDamagedRanges(set.datafile, set.ranges))
+    result = eLogicError;
+  if (result == eSuccess)
+    result = verifier.Verify();
+  if (result == eRepairPossible)
+    result = verifier.Repair();
+  if (result != eSuccess || set.Read() != set.original) {
+    std::cerr << "repairing with ranges and two recovery blocks returned " << result << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2442,6 +2543,11 @@ int main() {
 
   if (test26()) {
     std::cerr << "FAILED: test26" << std::endl;
+    return 1;
+  }
+
+  if (test27()) {
+    std::cerr << "FAILED: test27" << std::endl;
     return 1;
   }
 
