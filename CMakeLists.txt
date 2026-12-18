@@ -145,6 +145,7 @@ set(PAR2_PUBLIC_HEADERS
   include/par2/libpar2.h
   include/par2/md5stream.h
   include/par2/processor.h
+  include/par2/storage.h
   include/par2/types.h
 )
 
