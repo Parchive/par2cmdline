@@ -90,6 +90,12 @@ public:
   // Search (starting at the specified parent) for an object with a matching hash
   static const VerificationHashEntry* Search(const VerificationHashEntry *entry, const MD5Hash &hash);
 
+  // Is there an entry with this crc that a data block could still be used for.
+  // Entries which have already been found, or which belong to a file that is
+  // already complete, are of no use. Neither are entries of another length if
+  // the data block is a short one at the end of the file.
+  static bool AnyUsable(const VerificationHashEntry *entry, u32 crc, bool shortblock, u64 blocklength);
+
   // Comparison operators for searching
   bool operator <(const VerificationHashEntry &r) const
   {
@@ -227,6 +233,27 @@ inline const VerificationHashEntry* VerificationHashEntry::Search(const Verifica
   return entry;
 }
 
+// Is there an entry with this crc that a data block could still be used for
+inline bool VerificationHashEntry::AnyUsable(const VerificationHashEntry *entry, u32 crc, bool shortblock, u64 blocklength)
+{
+  entry = Search(entry, crc);
+  if (0 == entry)
+    return false;
+
+  // Only one entry with this crc and hash: FindMatch ignores it if its file is complete
+  bool complete = entry->same == 0 && entry->sourcefile->GetCompleteFile() != 0;
+
+  for (const VerificationHashEntry *current = entry; current != 0 && !complete; current = current->same)
+  {
+    if (!current->IsSet() && (!shortblock || current->datablock->GetLength() == blocklength))
+      return true;
+  }
+
+  // Entries with the same crc but another hash are further down in the tree
+  return AnyUsable(entry->left, crc, shortblock, blocklength)
+      || AnyUsable(entry->right, crc, shortblock, blocklength);
+}
+
 // One bit for each value the low bits of a block CRC can take, set for the CRCs
 // of the blocks in the table. A clear bit proves that no block has the CRC.
 class CrcFilter
@@ -288,10 +315,13 @@ public:
   //   checksummer - Provides the crc and hash values being tested.
   //   duplicate   - Set on return if the match would have been valid except
   //                 for the fact that the block has already been found.
+  //   usedcrc     - The last crc for which all blocks have already been found.
+  //                 Kept by the caller while it scans a file.
   const VerificationHashEntry* FindMatch(const VerificationHashEntry *nextentry,
                                          const Par2RepairerSourceFile *sourcefile,
                                          FileCheckSummer &checksummer,
-                                         bool &duplicate) const;
+                                         bool &duplicate,
+                                         u64 &usedcrc) const;
 
   // Look up based on the block crc
   const VerificationHashEntry* Lookup(u32 crc) const;
@@ -330,7 +360,8 @@ inline const VerificationHashEntry* VerificationHashTable::Lookup(const Verifica
 inline const VerificationHashEntry* VerificationHashTable::FindMatch(const VerificationHashEntry *suggestedentry,
                                                                      const Par2RepairerSourceFile *sourcefile,
                                                                      FileCheckSummer &checksummer,
-                                                                     bool &duplicate) const
+                                                                     bool &duplicate,
+                                                                     u64 &usedcrc) const
 {
   duplicate = false;
 
@@ -388,6 +419,29 @@ inline const VerificationHashEntry* VerificationHashTable::FindMatch(const Verif
   const VerificationHashEntry *nextentry = VerificationHashEntry::Search(hashtable[crc & hashmask], crc);
   if (0 == nextentry)
     return 0;
+
+  // The hash of a whole block is expensive. Don't compute it if the result
+  // would not be used, because all blocks with this checksum have already been
+  // found. Otherwise a damaged file with a long run of zeros takes hours if one
+  // of the original blocks is all zeros: the checksum matches at every byte.
+  // (A block at the start of the file or a suggested one may be found again.)
+  if (0 == suggestedentry && checksummer.Offset() != 0)
+  {
+    // Found blocks stay found, so the answer for the last checksum can be kept.
+    // This matters if there are thousands of blocks with the same content.
+    if (crc != usedcrc && !VerificationHashEntry::AnyUsable(nextentry, crc, false, 0))
+    {
+      usedcrc = crc;
+    }
+
+    if (crc == usedcrc ||
+        (checksummer.ShortBlock() &&
+         !VerificationHashEntry::AnyUsable(nextentry, crc, true, checksummer.BlockLength())))
+    {
+      duplicate = true;
+      return 0;
+    }
+  }
 
   // If we don't have the hash yet, get it
   if (!havehash)
