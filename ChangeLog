@@ -1,3 +1,32 @@
+25 December 2026 Ike Devolder
+  * release: 2.1.0
+
+  Release:
+  * #408: Version 2.1.0 (via PR #434)
+
+  Issues:
+  * #405: Repair verdict depends on thread timing when extra files contain blocks that several target files share
+  * #407: Test #78: consumer_build fails on single-CPU systems
+  * #413: Repair known damaged byte ranges with fewer recovery blocks (per-column repair)
+
+  PRs:
+  * #406: Fix repair failing at random when extra files hold blocks that several targets share
+  * #409: Fix VerifyFile leaving a file's blocks with a copy fed before it, and test at one and two threads
+  * #410: Cut the runtime of galois_test and test29
+  * #417: Skip the hash table at offsets whose CRC no block of the set has
+  * #419: Step over offsets the CRC filter rules out without going round the scan loop
+  * #420: Slide the scan window with the ARM CRC32 instruction where the CPU has it
+  * #421: Slide four scan windows side by side when searching for blocks
+  * #423: Search extra files only when the repair needs them
+  * #415: Load the volumes of a set in parallel
+  * #425: Take MD5s through a separate MD5Stream backend
+  * #424: Hash the packets of a PAR2 file on the block pool
+  * #426: Let a repair rebuild different blocks at different offsets within a block
+  * #427: Repair known damaged byte ranges with fewer recovery blocks
+  * #428: Report how many recovery blocks a repair needs before any are held
+  * #430: Let callers check blocks by MD5, and document what happens when damaged ranges are wrong
+  * #433: Repair damaged ranges in one pass over the data
+
 21 November 2026 Ike Devolder
   * release: 2.0.0
 
