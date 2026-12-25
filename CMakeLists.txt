@@ -43,9 +43,23 @@ option(PAR2_INSTALL "Generate the install rules" ${PAR2_IS_TOP_LEVEL})
 option(PAR2_KEEP_ASSERTS "Keep assert checks in optimised builds" OFF)
 option(PAR2_SYSTEM_CXXOPTS "Build against the system's cxxopts rather than the copy in libs" OFF)
 set(PAR2_DEFAULT_THREADS 0 CACHE STRING "Threads to use where no count is given, 0 for one per CPU")
+set(PAR2_PACKAGE_NAME "${PROJECT_NAME}" CACHE STRING "Name given by -V and in the PAR2 files created")
+set(PAR2_PACKAGE_VERSION "" CACHE STRING "Version given with the name, empty for that of par2cmdline")
 
 if(NOT PAR2_DEFAULT_THREADS MATCHES "^[0-9]+$")
   message(FATAL_ERROR "PAR2_DEFAULT_THREADS must be a whole number, not '${PAR2_DEFAULT_THREADS}'")
+endif()
+
+if(NOT PAR2_PACKAGE_NAME MATCHES "^[A-Za-z0-9._+-]+$")
+  message(FATAL_ERROR "PAR2_PACKAGE_NAME must be letters, digits and any of . _ + -, not '${PAR2_PACKAGE_NAME}'")
+endif()
+
+if(PAR2_PACKAGE_VERSION STREQUAL "")
+  set(PACKAGE_VERSION_STRING "${PROJECT_VERSION}")
+elseif(PAR2_PACKAGE_VERSION MATCHES "^[A-Za-z0-9._+-]+$")
+  set(PACKAGE_VERSION_STRING "${PAR2_PACKAGE_VERSION}")
+else()
+  message(FATAL_ERROR "PAR2_PACKAGE_VERSION must be letters, digits and any of . _ + -, not '${PAR2_PACKAGE_VERSION}'")
 endif()
 
 if(PAR2_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)

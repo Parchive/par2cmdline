@@ -93,6 +93,8 @@ The build takes the following options:
     -DPAR2_KEEP_ASSERTS=ON    keep assert checks in an optimised build
     -DPAR2_SYSTEM_CXXOPTS=ON  use the system's cxxopts rather than the copy in libs
     -DPAR2_DEFAULT_THREADS=N  use N threads where no count is given, not one per CPU
+    -DPAR2_PACKAGE_NAME=NAME  name to give with -V and in the PAR2 files created
+    -DPAR2_PACKAGE_VERSION=V  version to give with that name, not that of par2cmdline
 
 To cross-compile, name one of the toolchain files in *cmake/toolchains*:
 
@@ -398,6 +400,14 @@ built in, link `par2::cli` and call `par2::run`:
 
       return par2::run(argc, argv, std::cout, std::cerr, backends);
     }
+
+`-V` and the PAR2 files it creates give the name and version of par2cmdline,
+unless others are set before `add_subdirectory`:
+
+    set(PAR2_PACKAGE_NAME par2cmdline-example CACHE STRING "")
+    set(PAR2_PACKAGE_VERSION 1.0.0 CACHE STRING "")
+
+`PAR2_VERSION` in *version.h* is always the version of par2cmdline.
 
 `par2::cancel` stops a run from another thread, which then returns
 `eCancelled`. The tool calls it on Ctrl+C.
