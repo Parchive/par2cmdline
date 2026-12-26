@@ -46,7 +46,11 @@ struct RepairRegion
   std::vector<DataBlock*>      outputblocks;    // Which DataBlocks have to be calculated using RS
   std::vector<DataBlock*>      recoveryblocks;  // The recovery blocks read, in the order they are submitted
   const ReedSolomon<Galois16> *matrix = 0;      // The coefficients, or null when the processor has its own
-  std::unique_ptr<Processor>   processor;       // Multiplies the input blocks by the region's matrix
+  std::vector<u16>             factors;         // A matrix column for each transfer buffer
+
+  // Multiplies the input blocks by the region's matrix, and is destroyed before
+  // the factors it reads
+  std::unique_ptr<Processor>   processor;
 };
 
 // One call of RebuildRegions
@@ -261,6 +265,7 @@ Result RegionRebuild::SolveRegion(RepairRegion &region)
     return solved;
 
   region.matrix = solution.matrix;
+  region.factors.resize(region.matrix ? region.outputblocks.size() * NUM_TRANSFER_BUFFERS : 0);
 
   for (u16 exponent : solution.exponents)
   {
@@ -392,11 +397,10 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
   // A region which covers part of this chunk, and how far it has got
   struct Active
   {
-    RepairRegion     *region;
-    size_t            skip;        // Where it starts in the chunk
-    size_t            length;      // How much of the chunk it covers
-    u32               inputindex;  // Its next submission
-    std::vector<u16>  factors;     // A matrix column for each transfer buffer
+    RepairRegion *region;
+    size_t        skip;        // Where it starts in the chunk
+    size_t        length;      // How much of the chunk it covers
+    u32           inputindex;  // Its next submission
   };
 
   std::vector<Active> active;
@@ -412,12 +416,11 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
     part.skip = (size_t)(from - blockoffset);
     part.length = (size_t)(to - from);
     part.inputindex = 0;
-    part.factors.resize(region.matrix ? region.outputblocks.size() * NUM_TRANSFER_BUFFERS : 0);
 
     region.processor->SetChunkLength(part.length);
     region.processor->ResetOutput();
 
-    active.push_back(std::move(part));
+    active.push_back(part);
   }
 
   DiskFile *lastopenfile = NULL;
@@ -485,11 +488,11 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
 
   // Process data against every output block of a region
   auto submit = [&](Active &part, const void *data) {
-    const RepairRegion &region = *part.region;
+    RepairRegion &region = *part.region;
     const u32 outputcount = (u32)region.outputblocks.size();
 
     // Look up the matrix column, unless the processor has its own
-    u16 *column = region.matrix ? &part.factors[(size_t)bufferindex * outputcount] : NULL;
+    u16 *column = region.matrix ? &region.factors[(size_t)bufferindex * outputcount] : NULL;
     if (region.matrix)
     {
       for (u32 outputindex=0; outputindex<outputcount; outputindex++)

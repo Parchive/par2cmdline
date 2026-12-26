@@ -200,6 +200,46 @@ private:
   std::vector<std::shared_future<void> > pending;
 };
 
+// A processor which works on a submission until it is destroyed, throws when
+// given another, and notes whether what it was given lasted
+class BusyProcessor : public Processor
+{
+public:
+  explicit BusyProcessor(u32 &lasted) : lasted(lasted) {}
+  ~BusyProcessor(void)
+  {
+    if (data && data[0] == firstbyte && std::equal(expected.begin(), expected.end(), factors))
+      lasted++;
+  }
+
+  bool Init(size_t, u32 _outputcount) override {outputcount = _outputcount; return true;}
+  void SetChunkLength(size_t) override {}
+  void ResetOutput(void) override {}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *_data, size_t, u32, const u16 *_factors) override
+  {
+    if (data)
+      throw std::runtime_error("the processor is busy");
+
+    data = (const u8*)_data;
+    firstbyte = data[0];
+    factors = _factors;
+    expected.assign(factors, factors + outputcount);
+    return processed.get_future();
+  }
+  void EndInput(void) override {}
+  bool GetOutput(u32, void *) override {return false;}
+
+private:
+  u32                &lasted;
+  u32                 outputcount = 0;
+  const u8           *data = 0;
+  u8                  firstbyte = 0;
+  const u16          *factors = 0;
+  std::vector<u16>    expected;
+  std::promise<void>  processed;
+};
+
 // Counts the progress reported on solving a matrix
 class SolvingObserver : public Par2Observer
 {
@@ -817,6 +857,45 @@ int test10() {
 }
 
 
+// When a processor throws, what every processor was given lasts until they have
+// been destroyed
+int test11() {
+  const std::vector<Par2ByteRange> ranges = {{2 * BLOCKSIZE + 100, 100}, {3 * BLOCKSIZE + 500, 100}};
+
+  BlockSet set("regionrebuild_test11");
+  RegionRebuildOutcome outcome;
+
+  u32 built = 0;
+  u32 lasted = 0;
+  set.processor = [&](const ProcessorConfig &)
+  {
+    built++;
+    return std::unique_ptr<Processor>(new BusyProcessor(lasted));
+  };
+
+  bool thrown = false;
+  try
+  {
+    if (set.InPlace({2, 3}))
+      set.Rebuild(outcome, ranges);
+  }
+  catch (const std::runtime_error &)
+  {
+    thrown = true;
+  }
+
+  if (!thrown || built != 2 || lasted != built)
+  {
+    std::cerr << "test11: what " << lasted << " of " << built
+              << " processors were given lasted, and the rebuild "
+              << (thrown ? "threw" : "did not throw") << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -856,6 +935,10 @@ int main() {
   }
   if (test10()) {
     std::cerr << "FAILED: test10" << std::endl;
+    return 1;
+  }
+  if (test11()) {
+    std::cerr << "FAILED: test11" << std::endl;
     return 1;
   }
 
