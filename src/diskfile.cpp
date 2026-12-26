@@ -1302,6 +1302,37 @@ void DiskFile::SplitRelativeFilename(std::string filename, std::string basepath,
   name.erase(0, basepath.length());
 }
 
+bool DiskFile::IsUnderBasePath(const std::string &basepath, std::string &filename)
+{
+  if (filename.compare(0, basepath.size(), basepath) == 0)
+    return true;
+
+#ifdef _WIN32
+  // Found by its separators, as a letter can take a different number of bytes
+  // in the other case
+  std::string::size_type end = 0;
+  for (auto count = std::count(basepath.begin(), basepath.end(), PATHSEP[0]); count > 0; --count)
+  {
+    end = filename.find(PATHSEP[0], end);
+    if (end == std::string::npos)
+      return false;
+    ++end;
+  }
+
+  std::wstring wbasepath;
+  std::wstring wdirectory;
+  if (!utf8::Utf8ToWide(basepath, wbasepath) ||
+      !utf8::Utf8ToWide(filename.substr(0, end), wdirectory) ||
+      CSTR_EQUAL != ::CompareStringOrdinal(wbasepath.c_str(), -1, wdirectory.c_str(), -1, TRUE))
+    return false;
+
+  filename.replace(0, end, basepath);
+  return true;
+#else
+  return false;
+#endif
+}
+
 #ifdef _WIN32
 bool DiskFile::Rename(void)
 {

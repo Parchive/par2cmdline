@@ -924,6 +924,60 @@ int test8() {
   return 0;
 }
 
+// A file under the basepath, whatever its case on Windows
+int test9() {
+  const std::string fs = PATHSEP;
+  const std::string root = "C:" + fs;
+
+  struct Case {
+    std::string basepath;
+    std::string filename;
+    bool under;
+  };
+  const Case same[] = {
+    {root + "Dir" + fs, root + "Dir" + fs + "a.txt", true},
+    {root + "Dir" + fs, root + "Dir" + fs + "Sub" + fs + "a.txt", true},
+    {root + "Dir" + fs, root + "Dir2" + fs + "a.txt", false},
+    {root + "Dir" + fs, root + "dir2" + fs + "a.txt", false},
+    {root + "Dir" + fs, root + "a.txt", false},
+    {root + "Dir" + fs, root + "Other" + fs + "Dir" + fs + "a.txt", false},
+  };
+  for (const Case &c : same) {
+    std::string filename = c.filename;
+    if (DiskFile::IsUnderBasePath(c.basepath, filename) != c.under || filename != c.filename) {
+      std::cout << "IsUnderBasePath failed for " << c.filename << " in " << c.basepath << std::endl;
+      return 1;
+    }
+  }
+
+  // The last pair is two bytes in one case and three in the other
+  const std::string cased[][2] = {
+    {"Dir", "dIR"},
+    {"\xc3\x89t\xc3\xa9", "\xc3\xa9T\xc3\x89"},
+    {"\xc8\xba", "\xe2\xb1\xa5"},
+  };
+  for (const auto &names : cased) {
+    for (int i = 0; i < 2; i++) {
+      const std::string basepath = root + names[i] + fs;
+      const std::string given = root + names[1 - i] + fs + "Sub" + fs + "a.txt";
+      std::string filename = given;
+#ifdef _WIN32
+      const bool under = true;
+      const std::string expected = basepath + "Sub" + fs + "a.txt";
+#else
+      const bool under = false;
+      const std::string expected = given;
+#endif
+      if (DiskFile::IsUnderBasePath(basepath, filename) != under || filename != expected) {
+        std::cout << "IsUnderBasePath gave " << filename << " for " << given << " in " << basepath << std::endl;
+        return 1;
+      }
+    }
+  }
+
+  return 0;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -955,6 +1009,10 @@ int main() {
   }
   if (test8()) {
     std::cerr << "FAILED: test8" << std::endl;
+    return 1;
+  }
+  if (test9()) {
+    std::cerr << "FAILED: test9" << std::endl;
     return 1;
   }
 
