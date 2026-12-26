@@ -1,10 +1,10 @@
 /* config.h.in.  Processed by CMake to produce config.h.  */
 
 /* Name of package */
-#define PACKAGE "@PROJECT_NAME@"
+#define PACKAGE "@PAR2_PACKAGE_NAME@"
 
 /* Version number of package */
-#define VERSION "@PROJECT_VERSION@"
+#define VERSION "@PACKAGE_VERSION_STRING@"
 
 /* Define to 1 if you have the <dirent.h> header file, and it defines 'DIR'. */
 #cmakedefine HAVE_DIRENT_H 1
