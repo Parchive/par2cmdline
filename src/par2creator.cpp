@@ -97,6 +97,7 @@ Result Par2SetCreator::Process(
 			    const Scheme _recoveryfilescheme,
 			    const u32 _recoveryfilecount,
 			    const u32 _recoveryblockcount)
+try
 {
   ClearLastError();
 
@@ -152,6 +153,14 @@ Result Par2SetCreator::Process(
 
 
   return eSuccess;
+}
+catch (...)
+{
+  // Destroyed before the buffers, factors and matrix it reads
+  processor.reset();
+
+  DeleteIncompleteRecoveryFiles();
+  throw;
 }
 
 // Apply the thread counts, leaving either at its default when it is zero
@@ -1011,7 +1020,7 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
   // The matrix column for one input block, unused when the processor has its
   // own. There is one for each transfer buffer, so that a column lasts as long
   // as the block it belongs to.
-  std::vector<u16> factors(ownfactors ? 0 : (size_t)recoveryblockcount * NUM_TRANSFER_BUFFERS);
+  factors.resize(ownfactors ? 0 : (size_t)recoveryblockcount * NUM_TRANSFER_BUFFERS);
 
   // Every buffer starts free
   std::future<void> bufferfree[NUM_TRANSFER_BUFFERS];

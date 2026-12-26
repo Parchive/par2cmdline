@@ -180,6 +180,7 @@ protected:
 
   void *transferbuffer; // chunksize * NUM_TRANSFER_BUFFERS
   void *outputbuffer; // chunksize
+  std::vector<u16> factors; // A column of the RS matrix for each transfer buffer
   std::unique_ptr<Processor> processor; // Multiplies the input blocks by the RS matrix
 
   u32 sourcefilecount;   // Number of source files for which recovery data will be computed.
