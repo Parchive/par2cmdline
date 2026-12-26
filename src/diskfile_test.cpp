@@ -926,8 +926,7 @@ int test8() {
 
 // A file under the basepath, whatever its case on Windows
 int test9() {
-  const std::string fs = PATHSEP;
-  const std::string root = "C:" + fs;
+  const std::string root = DiskFile::GetCanonicalPathname("test9_dir") + fs;
 
   struct Case {
     std::string basepath;
@@ -949,6 +948,22 @@ int test9() {
       return 1;
     }
   }
+
+#ifdef _WIN32
+  const wchar_t * const directories[] = {
+    L"test9_dir", L"test9_dir\\Dir", L"test9_dir\\\u00c9t\u00e9", L"test9_dir\\\u023a",
+    L"test9_dir\\Twins", L"test9_dir\\Twins\\Dir", L"test9_dir\\Twins\\dir",
+  };
+  const size_t count = sizeof(directories) / sizeof(directories[0]);
+  auto cleanup = [&]() {
+    for (size_t i = count; i-- > 0;)
+      ::RemoveDirectoryW(directories[i]);
+  };
+
+  cleanup();
+  for (size_t i = 0; i < 5; i++)
+    ::CreateDirectoryW(directories[i], NULL);
+#endif
 
   // The last pair is two bytes in one case and three in the other
   const std::string cased[][2] = {
@@ -974,6 +989,22 @@ int test9() {
       }
     }
   }
+
+#ifdef _WIN32
+  // Different directories, where the system can tell them apart by case
+  if (0 != system("fsutil.exe file setCaseSensitiveInfo test9_dir\\Twins enable >NUL 2>&1") ||
+      !::CreateDirectoryW(directories[5], NULL) || !::CreateDirectoryW(directories[6], NULL)) {
+    std::cout << "test9 skipped directories which differ only in case" << std::endl;
+  } else {
+    const std::string given = root + "Twins" + fs + "Dir" + fs + "a.txt";
+    std::string filename = given;
+    if (DiskFile::IsUnderBasePath(root + "Twins" + fs + "dir" + fs, filename) || filename != given) {
+      std::cout << "IsUnderBasePath took " << given << " for " << filename << std::endl;
+      return 1;
+    }
+  }
+  cleanup();
+#endif
 
   return 0;
 }

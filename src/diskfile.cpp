@@ -1302,6 +1302,36 @@ void DiskFile::SplitRelativeFilename(std::string filename, std::string basepath,
   name.erase(0, basepath.length());
 }
 
+#ifdef _WIN32
+// Whether both names lead to the same directory
+static bool IsSameDirectory(const std::wstring &first, const std::wstring &second)
+{
+  const std::wstring * const names[] = {&first, &second};
+  HANDLE handles[] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+  BY_HANDLE_FILE_INFORMATION info[2];
+
+  bool known = true;
+  for (int i = 0; i < 2 && known; ++i)
+  {
+    handles[i] = ::CreateFileW(names[i]->c_str(), FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    known = handles[i] != INVALID_HANDLE_VALUE && ::GetFileInformationByHandle(handles[i], &info[i]);
+  }
+
+  for (HANDLE handle : handles)
+  {
+    if (handle != INVALID_HANDLE_VALUE)
+      ::CloseHandle(handle);
+  }
+
+  return known
+         && info[0].dwVolumeSerialNumber == info[1].dwVolumeSerialNumber
+         && info[0].nFileIndexHigh == info[1].nFileIndexHigh
+         && info[0].nFileIndexLow == info[1].nFileIndexLow;
+}
+#endif
+
 bool DiskFile::IsUnderBasePath(const std::string &basepath, std::string &filename)
 {
   if (filename.compare(0, basepath.size(), basepath) == 0)
@@ -1323,7 +1353,8 @@ bool DiskFile::IsUnderBasePath(const std::string &basepath, std::string &filenam
   std::wstring wdirectory;
   if (!utf8::Utf8ToWide(basepath, wbasepath) ||
       !utf8::Utf8ToWide(filename.substr(0, end), wdirectory) ||
-      CSTR_EQUAL != ::CompareStringOrdinal(wbasepath.c_str(), -1, wdirectory.c_str(), -1, TRUE))
+      CSTR_EQUAL != ::CompareStringOrdinal(wbasepath.c_str(), -1, wdirectory.c_str(), -1, TRUE) ||
+      !IsSameDirectory(wbasepath, wdirectory))
     return false;
 
   filename.replace(0, end, basepath);
