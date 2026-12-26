@@ -1088,7 +1088,7 @@ bool CommandLine::CheckValuesAndSetDefaults() {
       sout << "Ignoring non-existent source file: " << filename << std::endl;
     }
     // skip files outside basepath
-    else if (filename.compare(0, basepath.size(), basepath) != 0)
+    else if (!DiskFile::IsUnderBasePath(basepath, filename))
     {
       sout << "Ignoring out of basepath source file: " << filename << std::endl;
     }
