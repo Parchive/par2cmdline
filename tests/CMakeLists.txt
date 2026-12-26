@@ -92,6 +92,7 @@ par2_add_unit_test(verificationhashtable_test LINK_LIBPAR2)
 par2_add_unit_test(bufferpool_test LINK_LIBPAR2)
 par2_add_unit_test(damageplan_test LINK_LIBPAR2)
 par2_add_unit_test(erasuresolutions_test LINK_LIBPAR2)
+par2_add_unit_test(regionrebuild_test LINK_LIBPAR2)
 
 if(NOT PAR2_BUILD_TOOL)
   return()
