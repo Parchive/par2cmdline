@@ -25,98 +25,82 @@ namespace par2
 
 Result ErasureSolutions::Solve(const std::vector<bool> &present,
                                const std::vector<u16>  &available,
-                               Processor               *processor,
+                               Processor               &processor,
                                Par2Observer            *observer,
                                Verbosity                verbosity,
                                ErrorLog                &errorlog,
-                               const ErasureSolution  *&solution)
+                               ErasureSolution         &solution)
 {
-  solution = 0;
+  solution = ErasureSolution();
 
-  const bool known = solutions.count(present) != 0;
-  Entry &entry = solutions[present];
+  const ReedSolomon<Galois16> *matrix = 0;
 
-  if (!known)
+  // Offer the erasure pattern, so that an implementation able to solve it for
+  // itself is not made to wait for the matrix to be inverted only to read
+  // columns out of it
+  std::vector<u16> exponents = available;
+  if (!processor.OfferErasures(present, exponents))
   {
-    entry.solution.reset(new ErasureSolution);
+    const Result solved = Matrix(present, available, observer, verbosity, errorlog, matrix);
+    if (solved != eSuccess)
+      return solved;
 
-    // Set the number of source blocks and which of them are present
-    if (!entry.solution->rs.SetInput(present))
-    {
-      solutions.erase(present);
-      errorlog.Record(ecInternalError, "Could not give the source blocks to the Reed Solomon matrix");
-      return eLogicError;
-    }
+    exponents = matrix->UsedExponents();
   }
 
-  ErasureSolution &solved = *entry.solution;
-
-  u32 missing = 0;
-  for (bool here : present)
-    missing += here ? 0 : 1;
-
-  if (missing > 0)
+  if (exponents.size() != (size_t)std::count(present.begin(), present.end(), false))
   {
-    // Offer the erasure pattern, so that an implementation able to solve it for
-    // itself is not made to wait for the matrix to be inverted only to read
-    // columns out of it
-    if (0 != processor && !entry.offered)
-    {
-      entry.offered = true;
-
-      std::vector<u16> exponents = available;
-      solved.ownfactors = processor->OfferErasures(present, exponents);
-      if (solved.ownfactors)
-        solved.exponents = exponents;
-    }
-    else if (0 == processor)
-    {
-      solved.ownfactors = false;
-    }
-
-    if (!solved.ownfactors && !entry.solved)
-    {
-      // Every recovery block loaded is offered, those beyond the number missing
-      // standing in for any which cannot rebuild what is missing
-      for (u16 exponent : available)
-      {
-        if (!solved.rs.SetOutput(true, exponent))
-        {
-          solutions.erase(present);
-          errorlog.Record(ecInternalError, "Could not give a recovery block to the Reed Solomon matrix");
-          return eLogicError;
-        }
-      }
-
-      if (!solved.rs.Compute(observer, verbosity))
-      {
-        solutions.erase(present);
-        errorlog.Record(ecRecoveryUnsolvable, "The recovery blocks loaded cannot rebuild this combination of missing blocks");
-        return eRepairNotPossible;
-      }
-
-      entry.solved = true;
-    }
-
-    if (!solved.ownfactors)
-      solved.exponents = solved.rs.UsedExponents();
-
-    if (solved.exponents.size() != missing)
-    {
-      solutions.erase(present);
-      errorlog.Record(ecInternalError, "The Reed Solomon matrix did not use one recovery block for each missing block");
-      return eLogicError;
-    }
+    errorlog.Record(ecInternalError, "The Reed Solomon matrix did not use one recovery block for each missing block");
+    return eLogicError;
   }
 
-  solution = &solved;
+  solution.exponents = std::move(exponents);
+  solution.matrix = matrix;
   return eSuccess;
 }
 
-void ErasureSolutions::ForgetOffers(void)
+Result ErasureSolutions::Matrix(const std::vector<bool>      &present,
+                                const std::vector<u16>       &available,
+                                Par2Observer                 *observer,
+                                Verbosity                     verbosity,
+                                ErrorLog                     &errorlog,
+                                const ReedSolomon<Galois16> *&matrix)
 {
-  for (auto &found : solutions)
-    found.second.offered = false;
+  std::unique_ptr<ReedSolomon<Galois16> > &solved = matrices[present];
+
+  if (!solved)
+  {
+    std::unique_ptr<ReedSolomon<Galois16> > rs(new ReedSolomon<Galois16>);
+
+    // Set the number of source blocks and which of them are present
+    if (!rs->SetInput(present))
+    {
+      errorlog.Record(ecInternalError, "Could not give the source blocks to the Reed Solomon matrix");
+      return eLogicError;
+    }
+
+    // Every recovery block loaded is offered, those beyond the number missing
+    // standing in for any which cannot rebuild what is missing
+    for (u16 exponent : available)
+    {
+      if (!rs->SetOutput(true, exponent))
+      {
+        errorlog.Record(ecInternalError, "Could not give a recovery block to the Reed Solomon matrix");
+        return eLogicError;
+      }
+    }
+
+    if (!rs->Compute(observer, verbosity))
+    {
+      errorlog.Record(ecRecoveryUnsolvable, "The recovery blocks loaded cannot rebuild this combination of missing blocks");
+      return eRepairNotPossible;
+    }
+
+    solved = std::move(rs);
+  }
+
+  matrix = solved.get();
+  return eSuccess;
 }
 
 } // namespace par2

@@ -33,51 +33,43 @@
 namespace par2
 {
 
-// How one set of missing source blocks is rebuilt
+// How one processor rebuilds one set of missing source blocks
 struct ErasureSolution
 {
   // The recovery blocks read, one for each missing source block, in the order
   // they are submitted after the source blocks which were found
-  std::vector<u16>      exponents;
+  std::vector<u16>             exponents;
 
-  // Whether the processor works the coefficients out for itself, leaving rs
-  // unsolved
-  bool                  ownfactors = false;
-
-  ReedSolomon<Galois16> rs;
+  // The solved matrix, which the ErasureSolutions keeps, or null when the
+  // processor works the coefficients out for itself
+  const ReedSolomon<Galois16> *matrix = 0;
 };
 
-// The solutions for every erased set a repair has asked for, each matrix
-// solved at most once, and each set offered once to each processor.
+// Solves the erased sets of a repair, each matrix at most once
 class ErasureSolutions
 {
 public:
-  // The solution for the source blocks present marks missing, from the
-  // recovery blocks with the exponents in available, lowest first. The
-  // erasure is offered to processor, when there is one and it has not been
-  // offered it before.
+  // Offer processor the source blocks present marks missing, of which there is
+  // at least one, and the recovery blocks with the exponents in available,
+  // lowest first. When it declines, solve the matrix unless an earlier call has.
   Result Solve(const std::vector<bool> &present,
                const std::vector<u16>  &available,
-               Processor               *processor,
+               Processor               &processor,
                Par2Observer            *observer,
                Verbosity                verbosity,
                ErrorLog                &errorlog,
-               const ErasureSolution  *&solution);
-
-  // Forget which sets were offered, keeping the matrices solved
-  void ForgetOffers(void);
-
-  void Clear(void) {solutions.clear();}
+               ErasureSolution         &solution);
 
 private:
-  struct Entry
-  {
-    std::unique_ptr<ErasureSolution> solution;
-    bool                             offered = false;
-    bool                             solved = false;
-  };
+  // The matrix which rebuilds the source blocks present marks missing
+  Result Matrix(const std::vector<bool>      &present,
+                const std::vector<u16>       &available,
+                Par2Observer                 *observer,
+                Verbosity                     verbosity,
+                ErrorLog                     &errorlog,
+                const ReedSolomon<Galois16> *&matrix);
 
-  std::map<std::vector<bool>, Entry> solutions;
+  std::map<std::vector<bool>, std::unique_ptr<ReedSolomon<Galois16> > > matrices;
 };
 
 } // namespace par2
