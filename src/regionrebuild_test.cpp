@@ -17,9 +17,13 @@
 //  along with this program; if not, write to the Free Software
 //  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
+#include <chrono>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <mutex>
+#include <thread>
 
 #include "libpar2internal.h"
 #include "regionrebuild.h"
@@ -36,6 +40,7 @@ static const u32 RECOVERYCOUNT = 2;
 struct Hooks
 {
   u32                built = 0;
+  size_t             held = 0;          // The most output they hold together
   bool               builds = true;     // Whether a processor is built at all
   bool               inits = true;      // Whether Init succeeds
   bool               outputs = true;    // Whether GetOutput succeeds
@@ -50,7 +55,11 @@ class HookedProcessor : public Processor
 public:
   HookedProcessor(u32 threads, Hooks &hooks) : rs(), inner(rs, threads), hooks(hooks) {}
 
-  bool Init(size_t maxlength, u32 outputcount) override {return hooks.inits && inner.Init(maxlength, outputcount);}
+  bool Init(size_t maxlength, u32 outputcount) override
+  {
+    hooks.held += maxlength * outputcount;
+    return hooks.inits && inner.Init(maxlength, outputcount);
+  }
   void SetChunkLength(size_t length) override {inner.SetChunkLength(length);}
   void ResetOutput(void) override {inner.ResetOutput();}
   void WaitForAdd(void) override {inner.WaitForAdd();}
@@ -72,6 +81,115 @@ private:
   Hooks                &hooks;
 };
 
+// A processor which solves the erasures it is offered itself, counting them
+class SolvingProcessor : public Processor
+{
+public:
+  SolvingProcessor(u32 threads, u32 &offered) : rs(), inner(rs, threads), offered(offered) {}
+
+  bool OfferErasures(const std::vector<bool> &present, std::vector<u16> &exponents) override
+  {
+    offered++;
+    rs.SetInput(present);
+    for (u16 exponent : exponents)
+      rs.SetOutput(true, exponent);
+    if (!rs.Compute(0))
+      return false;
+    exponents = rs.UsedExponents();
+    return true;
+  }
+
+  bool Init(size_t maxlength, u32 _outputcount) override
+  {
+    outputcount = _outputcount;
+    return inner.Init(maxlength, outputcount);
+  }
+  void SetChunkLength(size_t length) override {inner.SetChunkLength(length);}
+  void ResetOutput(void) override {inner.ResetOutput();}
+  void WaitForAdd(void) override {inner.WaitForAdd();}
+  std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
+  {
+    // Given factors, the matrix was solved for a processor which has its own
+    given += factors ? 1 : 0;
+
+    std::vector<u16> &column = columns[inputindex];
+    column.clear();
+    for (u32 output = 0; output < outputcount; output++)
+      column.push_back(rs.GetFactor(inputindex, output));
+    return inner.AddInput(data, length, inputindex, column.data());
+  }
+  void EndInput(void) override {inner.EndInput();}
+  bool GetOutput(u32 index, void *out) override {return given == 0 && inner.GetOutput(index, out);}
+
+private:
+  ReedSolomon<Galois16>             rs;
+  std::map<u32, std::vector<u16> >  columns;
+  ReferenceProcessor                inner;
+  u32                              &offered;
+  u32                               outputcount = 0;
+  u32                               given = 0;
+};
+
+// A processor which multiplies each submission on a thread of its own, one at
+// a time, and counts the submissions being multiplied across every processor
+class OverlappingProcessor : public Processor
+{
+public:
+  OverlappingProcessor(std::atomic<u32> &active, std::atomic<u32> &most) : active(active), most(most) {}
+
+  bool Init(size_t maxlength, u32 outputcount) override
+  {
+    outputs.assign(outputcount, std::vector<u8>((maxlength + 3) & ~(size_t)3));
+    return true;
+  }
+  void SetChunkLength(size_t length) override {chunklength = length;}
+  void ResetOutput(void) override {for (auto &output : outputs) std::fill(output.begin(), output.end(), 0);}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *data, size_t length, u32, const u16 *factors) override
+  {
+    std::shared_future<void> done = std::async(std::launch::async, [this, data, length, factors] {
+      std::lock_guard<std::mutex> lock(mutex);
+      const u32 now = ++active;
+      for (u32 seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {}
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      for (size_t output = 0; output < outputs.size(); output++)
+        rs.MultiplyAdd(factors[output], length, data, outputs[output].data());
+      --active;
+    }).share();
+    pending.push_back(done);
+    return std::async(std::launch::deferred, [done] {done.get();});
+  }
+  void EndInput(void) override
+  {
+    for (std::shared_future<void> &done : pending)
+      done.get();
+    pending.clear();
+  }
+  bool GetOutput(u32 index, void *out) override
+  {
+    memcpy(out, outputs[index].data(), chunklength);
+    return true;
+  }
+
+private:
+  ReedSolomon<Galois16>                  rs;
+  std::mutex                             mutex;
+  std::atomic<u32>                      &active;
+  std::atomic<u32>                      &most;
+  size_t                                 chunklength = 0;
+  std::vector<std::vector<u8> >          outputs;
+  std::vector<std::shared_future<void> > pending;
+};
+
+// Counts the progress reported on solving a matrix
+class SolvingObserver : public Par2Observer
+{
+public:
+  void OnProgress(Phase phase, u32) override {reports += phase == phConstructing || phase == phSolving ? 1 : 0;}
+
+  u32 reports = 0;
+};
+
 // A file of four blocks, the last of them short, and two recovery blocks for it
 class BlockSet
 {
@@ -82,6 +200,10 @@ public:
     , targetfile(name + ".target")
     , original()
     , hooks()
+    , processor()
+    , threads(2)
+    , memorylimit(1048576)
+    , observer(0)
     , errorlog()
     , data(&errorlog)
     , recovery(&errorlog)
@@ -92,6 +214,12 @@ public:
     , recoveryblocks()
   {
     Clean();
+
+    processor = [this](const ProcessorConfig &config)
+    {
+      hooks.built++;
+      return std::unique_ptr<Processor>(hooks.builds ? new HookedProcessor(config.numthreads, hooks) : 0);
+    };
 
     for (u64 i = 0; i < FILESIZE; ++i)
       original.push_back((char)(i * 31 + i / 256 + i / 4099));
@@ -173,10 +301,8 @@ public:
     return true;
   }
 
-  // Rebuild, with the ranges damaged when there are any, and with processors
-  // which follow the hooks
-  Result Rebuild(RegionRebuildOutcome &outcome, const std::vector<Par2ByteRange> &ranges = {},
-                 size_t memorylimit = 1048576)
+  // Rebuild, with the ranges damaged when there are any
+  Result Rebuild(RegionRebuildOutcome &outcome, const std::vector<Par2ByteRange> &ranges = {})
   {
     std::vector<bool> found;
     for (const DataBlock &block : sourceblocks)
@@ -190,14 +316,8 @@ public:
       files[0].ranges = ranges;
     }
 
-    const std::function<std::unique_ptr<Processor>(const ProcessorConfig &)> processor =
-      [this](const ProcessorConfig &config)
-      {
-        hooks.built++;
-        return std::unique_ptr<Processor>(hooks.builds ? new HookedProcessor(config.numthreads, hooks) : 0);
-      };
-
-    const RegionRebuildSettings settings = {processor, 2, memorylimit, 0, vbNone, hooks.cancelled, errorlog};
+    const RegionRebuildSettings settings = {processor, threads, memorylimit, observer, vbNone,
+                                            hooks.cancelled, errorlog};
     return RebuildRegions(PlanDamagedRegions(BLOCKSIZE, found, files), BLOCKSIZE,
                           sourceblocks, targetblocks, recoveryblocks, settings, outcome);
   }
@@ -223,6 +343,14 @@ public:
   const std::string         targetfile;
   std::vector<char>         original;
   Hooks                     hooks;
+
+  // What a rebuild is given, with processors which follow the hooks unless
+  // others are asked for
+  std::function<std::unique_ptr<Processor>(const ProcessorConfig &)> processor;
+  u32                       threads;
+  size_t                    memorylimit;
+  Par2Observer             *observer;
+
   ErrorLog                  errorlog;
   DiskFile                  data;
   DiskFile                  recovery;
@@ -397,8 +525,9 @@ int test5() {
     BlockSet set("regionrebuild_test5");
     RegionRebuildOutcome outcome;
 
+    set.memorylimit = 1024;
     set.hooks.cancelafter = 1;
-    if (!set.IntoNewFile({1}) || set.Rebuild(outcome, {}, 1024) != eCancelled)
+    if (!set.IntoNewFile({1}) || set.Rebuild(outcome) != eCancelled)
     {
       std::cerr << "test5: the rebuild was not cancelled" << std::endl;
       return 1;
@@ -420,8 +549,9 @@ int test5() {
   BlockSet set("regionrebuild_test5");
   RegionRebuildOutcome outcome;
 
+  set.memorylimit = 1024;
   set.hooks.cancelafter = 4;
-  if (!set.IntoNewFile({1}) || set.Rebuild(outcome, {}, 1024) != eSuccess || set.hooks.chunks != 4)
+  if (!set.IntoNewFile({1}) || set.Rebuild(outcome) != eSuccess || set.hooks.chunks != 4)
   {
     std::cerr << "test5: a cancel in the last of " << set.hooks.chunks << " chunks stopped the rebuild" << std::endl;
     return 1;
@@ -483,6 +613,143 @@ int test6() {
 }
 
 
+// Every processor is offered the blocks its region erases, and one which solves
+// them itself is given no factors and has no matrix solved for it
+int test7() {
+  const std::vector<Par2ByteRange> ranges = {{100, 100}, {1 * BLOCKSIZE + 150, 100}, {2 * BLOCKSIZE + 3000, 100}};
+
+  for (const bool solves : {false, true})
+  {
+    BlockSet set("regionrebuild_test7");
+    RegionRebuildOutcome outcome;
+    SolvingObserver solving;
+    u32 offered = 0;
+
+    set.observer = &solving;
+    if (solves)
+    {
+      set.processor = [&offered](const ProcessorConfig &config)
+      {
+        return std::unique_ptr<Processor>(new SolvingProcessor(config.numthreads, offered));
+      };
+    }
+
+    set.Damage(ranges);
+    if (!set.InPlace({0, 1, 2}) || set.Rebuild(outcome, ranges) != eSuccess
+        || BlockSet::Contents(set.data) != set.original)
+    {
+      std::cerr << "test7: the file could not be rebuilt by processors which "
+                << (solves ? "solve" : "do not solve") << " their own erasures" << std::endl;
+      return 1;
+    }
+
+    if (offered != (solves ? 4u : 0u))
+    {
+      std::cerr << "test7: four processors were offered " << offered << " erasures" << std::endl;
+      return 1;
+    }
+
+    if ((solving.reports != 0) == solves)
+    {
+      std::cerr << "test7: " << solving.reports << " reports of solving a matrix, with processors which "
+                << (solves ? "solve" : "do not solve") << " their own erasures" << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+
+// The threads are shared among the processors, one each when there are no more
+// threads than regions and those left over by the bytes each rebuilds
+// otherwise, and no more submissions are multiplied at once than there are
+// threads
+int test8() {
+  const std::vector<Par2ByteRange> ranges = {{100, 100}, {1 * BLOCKSIZE + 150, 100}, {2 * BLOCKSIZE + 3000, 100}};
+
+  struct Case
+  {
+    u32              threads;
+    std::vector<u32> shares;
+  };
+  const Case cases[] = {
+    {2, {1, 1, 1, 1}},
+    {6, {1, 2, 1, 2}},
+    {9, {2, 3, 2, 2}},
+  };
+
+  for (const Case &test : cases)
+  {
+    BlockSet set("regionrebuild_test8");
+    RegionRebuildOutcome outcome;
+    std::vector<u32> shares;
+    std::atomic<u32> active(0), most(0);
+
+    set.threads = test.threads;
+    set.processor = [&](const ProcessorConfig &config)
+    {
+      shares.push_back(config.numthreads);
+      return std::unique_ptr<Processor>(new OverlappingProcessor(active, most));
+    };
+
+    set.Damage(ranges);
+    if (!set.InPlace({0, 1, 2}) || set.Rebuild(outcome, ranges) != eSuccess
+        || BlockSet::Contents(set.data) != set.original)
+    {
+      std::cerr << "test8: the file could not be rebuilt with " << test.threads << " threads" << std::endl;
+      return 1;
+    }
+
+    if (shares != test.shares)
+    {
+      std::cerr << "test8: " << test.threads << " threads were shared as";
+      for (u32 share : shares)
+        std::cerr << " " << share;
+      std::cerr << std::endl;
+      return 1;
+    }
+
+    if (most > test.threads)
+    {
+      std::cerr << "test8: " << most << " submissions were multiplied at once with "
+                << test.threads << " threads" << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+
+// The processors of every region together hold no more output than the memory
+// limit allows
+int test9() {
+  const std::vector<Par2ByteRange> ranges = {{0, BLOCKSIZE / 2}, {1 * BLOCKSIZE + BLOCKSIZE / 2, BLOCKSIZE / 2}};
+
+  BlockSet set("regionrebuild_test9");
+  RegionRebuildOutcome outcome;
+
+  set.memorylimit = BLOCKSIZE / 2;
+  set.Damage(ranges);
+  if (!set.InPlace({0, 1}) || set.Rebuild(outcome, ranges) != eSuccess
+      || BlockSet::Contents(set.data) != set.original)
+  {
+    std::cerr << "test9: the file could not be rebuilt under a memory limit" << std::endl;
+    return 1;
+  }
+
+  if (set.hooks.built != 2 || set.hooks.held > set.memorylimit)
+  {
+    std::cerr << "test9: " << set.hooks.built << " processors held " << set.hooks.held
+              << " bytes of output, with a limit of " << set.memorylimit << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -506,6 +773,18 @@ int main() {
   }
   if (test6()) {
     std::cerr << "FAILED: test6" << std::endl;
+    return 1;
+  }
+  if (test7()) {
+    std::cerr << "FAILED: test7" << std::endl;
+    return 1;
+  }
+  if (test8()) {
+    std::cerr << "FAILED: test8" << std::endl;
+    return 1;
+  }
+  if (test9()) {
+    std::cerr << "FAILED: test9" << std::endl;
     return 1;
   }
 
