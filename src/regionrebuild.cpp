@@ -128,14 +128,13 @@ Result RegionRebuild::Run(std::vector<DamageRegion> damaged, RegionRebuildOutcom
   if (!AllocateBuffers())
     return eMemoryError;
 
-  // Build a processor for each region which rebuilds blocks, with its share
-  // of the threads, offer it the region's erasures, and solve every matrix
-  // before anything is written
+  // Build a processor for each region, with its share of the threads, offer it
+  // the region's erasures, and solve every matrix before anything is written
   const std::vector<u32> shares = ThreadShares();
   for (size_t index = 0; index < regions.size(); index++)
   {
     RepairRegion &region = regions[index];
-    if (!region.outputblocks.empty() && !BuildProcessor(region, shares[index]))
+    if (!BuildProcessor(region, shares[index]))
       return eMemoryError;
 
     const Result computed = SolveRegion(region, region.processor.get());
@@ -199,9 +198,10 @@ Result RegionRebuild::Run(std::vector<DamageRegion> damaged, RegionRebuildOutcom
   return eSuccess;
 }
 
-// Divide the blocks into the regions a repair works through, and work out
-// where each block is read from, which blocks are copied directly to the
-// output, and which each region rebuilds.
+// Divide the blocks into the regions a repair works through, each of which
+// rebuilds at least one block, and work out where each block is read from,
+// which blocks are copied directly to the output, and which each region
+// rebuilds.
 void RegionRebuild::PlanRegions(std::vector<DamageRegion> damaged)
 {
   readblocks.assign(sourceblockcount, 0);
@@ -323,40 +323,30 @@ bool RegionRebuild::AllocateBuffers(void)
   return true;
 }
 
-// The threads each region's processor works with: one for each region which
-// rebuilds blocks, and those left over shared among them by the bytes each
-// rebuilds, the largest remainders first
+// The threads each region's processor works with: one for each region, and
+// those left over shared among them by the bytes each rebuilds, the largest
+// remainders first
 std::vector<u32> RegionRebuild::ThreadShares(void) const
 {
   const u32 threads = std::max(1u, settings.threads);
-  std::vector<u32> shares(regions.size(), 0);
+  std::vector<u32> shares(regions.size(), 1);
+
+  if (regions.empty() || regions.size() >= threads)
+    return shares;
 
   u64 work = 0;
-  u32 rebuilding = 0;
   for (const RepairRegion &region : regions)
-  {
     work += region.length * region.outputblocks.size();
-    rebuilding += region.outputblocks.empty() ? 0 : 1;
-  }
 
-  if (rebuilding == 0 || rebuilding >= threads)
-  {
-    for (size_t index = 0; index < regions.size(); index++)
-      shares[index] = regions[index].outputblocks.empty() ? 0 : 1;
-    return shares;
-  }
-
-  const u32 spare = threads - rebuilding;
+  const u32 spare = threads - (u32)regions.size();
   u32 given = 0;
   std::vector<std::pair<u64, size_t> > remainders;
   for (size_t index = 0; index < regions.size(); index++)
   {
     const RepairRegion &region = regions[index];
-    if (region.outputblocks.empty())
-      continue;
 
     const u64 scaled = spare * region.length * region.outputblocks.size();
-    shares[index] = 1 + (u32)(scaled / work);
+    shares[index] += (u32)(scaled / work);
     given += (u32)(scaled / work);
     remainders.push_back(std::make_pair(scaled % work, index));
   }
@@ -402,7 +392,7 @@ bool RegionRebuild::BuildProcessor(RepairRegion &region, u32 threads)
 // covers through that region's matrix, and write what is rebuilt to disk.
 bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress)
 {
-  // A region which rebuilds blocks in this chunk, and how far it has got
+  // A region which covers part of this chunk, and how far it has got
   struct Active
   {
     RepairRegion     *region;
@@ -417,7 +407,7 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
   {
     const u64 from = std::max(blockoffset, region.offset);
     const u64 to = std::min(blockoffset + blocklength, region.offset + region.length);
-    if (from >= to || region.outputblocks.empty())
+    if (from >= to)
       continue;
 
     Active part;
