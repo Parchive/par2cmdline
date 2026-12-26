@@ -2678,13 +2678,14 @@ int test30() {
   return failed;
 }
 
-// A reference processor which throws from one of the submissions made to it, and
-// then notes whether what the one before was given is gone by the time it is
-// destroyed
+// A reference processor which throws from one of the submissions made to it, or
+// from the future it returns. Having thrown, it notes whether what the submission
+// before was given is gone by the time it is destroyed.
 class ThrowingProcessor : public Processor
 {
 public:
-  ThrowingProcessor(u32 threads, u32 throwing, bool &gone) : rs(), inner(rs, threads), throwing(throwing), gone(gone) {}
+  ThrowingProcessor(u32 threads, u32 throwing, bool fromfuture, bool &gone)
+    : rs(), inner(rs, threads), throwing(throwing), fromfuture(fromfuture), gone(gone) {}
   ~ThrowingProcessor(void)
   {
     if (thrown && !expected.empty())
@@ -2702,6 +2703,12 @@ public:
   std::future<void> AddInput(const void *_data, size_t length, u32 inputindex, const u16 *_factors) override
   {
     thrown = ++submissions == throwing;
+    if (thrown && fromfuture)
+    {
+      std::promise<void> failed;
+      failed.set_exception(std::make_exception_ptr(std::runtime_error("the submission failed")));
+      return failed.get_future();
+    }
     if (thrown)
       throw std::runtime_error("the submission was refused");
 
@@ -2718,6 +2725,7 @@ private:
   ReedSolomon<Galois16> rs;
   ReferenceProcessor    inner;
   u32                   throwing;
+  bool                  fromfuture;
   bool                 &gone;
   bool                  thrown = false;
   u32                   submissions = 0;
@@ -2732,13 +2740,13 @@ private:
 // does neither where throwing is 0
 static const u32 WHILEBUILT = 0xffffffff;
 
-static Backends ThrowingBackends(const u32 &throwing, bool &gone) {
+static Backends ThrowingBackends(const u32 &throwing, bool fromfuture, bool &gone) {
   Backends backends;
-  backends.processor = [&throwing, &gone](const ProcessorConfig &config) -> std::unique_ptr<Processor>
+  backends.processor = [&throwing, fromfuture, &gone](const ProcessorConfig &config) -> std::unique_ptr<Processor>
   {
     if (throwing == WHILEBUILT)
       throw std::runtime_error("the processor was not built");
-    return std::unique_ptr<Processor>(new ThrowingProcessor(config.numthreads, throwing, gone));
+    return std::unique_ptr<Processor>(new ThrowingProcessor(config.numthreads, throwing, fromfuture, gone));
   };
   return backends;
 }
@@ -2809,7 +2817,7 @@ int test31() {
       u32 now = throwing;
       bool gone = false;
       Warnings warnings;
-      Par2Verifier verifier("", ThrowingBackends(now, gone));
+      Par2Verifier verifier("", ThrowingBackends(now, false, gone));
       verifier.SetObserver(&warnings);
       verifier.SetInPlaceRepair(inplace);
       if ((result = verifier.AddPar2File(name + ".par2")) != eSuccess
@@ -2851,8 +2859,9 @@ int test31() {
   return failed;
 }
 
-// A create stopped by an exception leaves no file of the set behind, and the
-// handle able to create it again
+// A create stopped by an exception, whichever submission throws it and whether or
+// not from its future, leaves no file of the set behind, and the handle able to
+// create it again
 int test32() {
   const std::string name = "libpar2_test32";
   const std::string datafile = name + ".data";
@@ -2874,12 +2883,15 @@ int test32() {
   }
 
   int failed = 0;
-  for (u32 throwing = 0; throwing <= submissions && !failed; ++throwing) {
-    const std::string when = throwing == 0 ? "building the processor" : "submission " + std::to_string(throwing);
+  for (u32 run = 0; run <= 2 * submissions && !failed; ++run) {
+    const bool fromfuture = run > submissions;
+    const u32 throwing = fromfuture ? run - submissions : run;
+    const std::string when = throwing == 0 ? "building the processor"
+                             : (fromfuture ? "the future of submission " : "submission ") + std::to_string(throwing);
 
     u32 now = throwing == 0 ? WHILEBUILT : throwing;
     bool gone = false;
-    Par2Creator creator("", ThrowingBackends(now, gone));
+    Par2Creator creator("", ThrowingBackends(now, fromfuture, gone));
     creator.SetSourceFiles({datafile});
     creator.SetBlockSize(blocksize);
     creator.SetRecoveryBlockCount(2);

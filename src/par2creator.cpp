@@ -1124,6 +1124,10 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
   if (failed || IsCancelled())
     return false;
 
+  // The submissions still in the buffers have not been checked
+  for (std::future<void> &processed : bufferfree)
+    ThrowIfFailed(processed);
+
   // For each output block
   for (u32 outputblock=0; outputblock<recoveryblockcount;outputblock++)
   {
