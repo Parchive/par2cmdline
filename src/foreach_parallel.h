@@ -24,7 +24,6 @@
 #include <cstddef>
 #include <exception>
 #include <mutex>
-#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -82,7 +81,7 @@ public:
       {
         threads.emplace_back(&ParallelRunner::Serve, this);
       }
-      catch (const std::system_error &)
+      catch (...)
       {
         // The loop runs on however many threads could be started
         break;

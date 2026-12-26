@@ -24,6 +24,7 @@
 
 #include "libpar2internal.h"
 #include "taskpool.h"
+#include "failingnew.h"
 
 using namespace par2;
 
@@ -324,6 +325,48 @@ int test8() {
 }
 
 
+// Memory running out while the threads are started leaves a pool with those
+// which were, or no pool, whichever allocation fails
+int test9() {
+  bool failed = true;
+
+  for (int succeed = 0; failed; ++succeed)
+  {
+    std::unique_ptr<TaskPool> pool;
+
+    allocationsleft = succeed;
+    try
+    {
+      pool.reset(new TaskPool(4));
+    }
+    catch (const std::bad_alloc &)
+    {
+    }
+    failed = allocationsleft < 0;
+    allocationsleft = -1;
+
+    if (!pool)
+      continue;
+
+    std::atomic<int> ran(0);
+    auto body = [&](size_t) { ran.fetch_add(1); };
+
+    TaskPool::Batch batch;
+    pool->Submit(batch, 0, 64, body);
+    pool->Wait(batch);
+
+    if (ran.load() != 64)
+    {
+      std::cerr << "test9: ran " << ran.load() << " values when allocation " << succeed
+                << " failed, expected 64" << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -355,6 +398,10 @@ int main() {
   }
   if (test8()) {
     std::cerr << "FAILED: test8" << std::endl;
+    return 1;
+  }
+  if (test9()) {
+    std::cerr << "FAILED: test9" << std::endl;
     return 1;
   }
 
