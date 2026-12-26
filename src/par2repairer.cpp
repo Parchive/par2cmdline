@@ -90,7 +90,6 @@ Par2Repairer::Par2Repairer(const Backends &backends)
   skipdata = false;
   skipleaway = 0;
   inplacerepair = false;
-  inplacewritten = false;
   anyvouched = false;
 
   firstpacket = true;
@@ -417,6 +416,7 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
 // Rebuild whatever is missing or damaged
 Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &basepath,
                                  bool verifyafter, const bool inplacerepair)
+try
 {
   ClearLastError();
 
@@ -453,12 +453,9 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
 
     const RegionRebuildSettings settings = {backends.processor, totalthreads, memorylimit,
                                             observer, verbosity, cancelled, errorlog};
-    RegionRebuildOutcome outcome;
     const Result rebuilt = RebuildRegions(DamagedRegionsFor(inplacefiles), blocksize,
                                           sourceblocks, targetblocks, recoveryblocks,
-                                          settings, outcome);
-
-    inplacewritten = outcome.writing && !inplacefiles.empty();
+                                          settings, rebuildoutcome);
 
     if (rebuilt != eSuccess)
     {
@@ -467,7 +464,7 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
       return rebuilt;
     }
 
-    ReportWritten(outcome.byteswritten);
+    ReportWritten(rebuildoutcome.byteswritten);
 
     if (verifyafter)
     {
@@ -511,6 +508,12 @@ Result Par2Repairer::RepairFiles(const size_t memorylimit, const std::string &ba
   }
 
   return eSuccess;
+}
+catch (...)
+{
+  // Delete all of the partly reconstructed files
+  DeleteIncompleteTargetFiles();
+  throw;
 }
 
 
@@ -4139,7 +4142,7 @@ bool Par2Repairer::DeleteIncompleteTargetFiles(void)
         if (targetfile->IsOpen())
           targetfile->Close();
 
-        if (inplacewritten)
+        if (rebuildoutcome.writing)
         {
           std::string path;
           std::string name;
