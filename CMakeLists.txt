@@ -178,6 +178,7 @@ add_library(libpar2 STATIC
   src/progressmeter.h
   src/recoverypacket.cpp src/recoverypacket.h
   src/reedsolomon.cpp src/reedsolomon.h
+  src/regionrebuild.cpp src/regionrebuild.h
   src/unicodedata.h
   src/unicodefilenamepacket.cpp src/unicodefilenamepacket.h
   src/verificationhashtable.cpp src/verificationhashtable.h
