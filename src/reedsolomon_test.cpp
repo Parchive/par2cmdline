@@ -619,20 +619,22 @@ int test7() {
   return recover_with_exponents<3, 3>(exponents, missing);
 }
 
-// Three words held in a buffer of exactly their length are each multiplied by
-// the factor and added to the output.
+// Three little endian words are each multiplied by the factor and added to the
+// output, in buffers of exactly their length.
 int test8() {
   ReedSolomon<Galois16> rs;
   const u16 factor = 0x1234;
   const u16 words[3] = {0x0001, 0xbeef, 0x8000};
-  const u16 before[4] = {0x5555, 0x0f0f, 0xffff, 0x7777};
+  const u16 before[3] = {0x5555, 0x0f0f, 0xffff};
 
-  std::unique_ptr<u8[]> input(new u8[sizeof(words)]);
-  memcpy(input.get(), words, sizeof(words));
-  u16 output[4];
-  memcpy(output, before, sizeof(before));
+  std::unique_ptr<leu16[]> input(new leu16[3]);
+  std::unique_ptr<leu16[]> output(new leu16[3]);
+  for (int i = 0; i < 3; ++i) {
+    input[i] = words[i];
+    output[i] = before[i];
+  }
 
-  rs.MultiplyAdd(factor, sizeof(words), input.get(), output);
+  rs.MultiplyAdd(factor, sizeof(words), input.get(), output.get());
 
   for (int i = 0; i < 3; ++i) {
     const u16 expected = before[i] ^ (Galois16(factor) * Galois16(words[i])).Value();
