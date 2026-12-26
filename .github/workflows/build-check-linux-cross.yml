@@ -14,6 +14,9 @@ jobs:
         - arch: armhf
           prefix: arm-linux-gnueabihf
           libc: libc6-dev-armhf-cross
+        - arch: s390x
+          prefix: s390x-linux-gnu
+          libc: libc6-dev-s390x-cross
 
     runs-on: ubuntu-latest
 

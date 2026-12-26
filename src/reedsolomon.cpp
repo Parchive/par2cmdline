@@ -321,28 +321,17 @@ template<> bool ReedSolomon<Galois16>::InternalProcess(const Galois16 &factor, s
   const u8 *wordsend = src + (size & ~(size_t)3);
   u32 *dst = (u32 *)outputbuffer;
 
-  const auto process = [&](u32 s)
-  {
-    // Use the two lookup tables computed earlier
-//#if __BYTE_ORDER == __LITTLE_ENDIAN
-    *dst++ ^= (L[(s >> 0) & 0xff]      )
-           ^  (H[(s >> 8) & 0xff]      )
-           ^  (L[(s >> 16)& 0xff] << 16)
-           ^  (H[(s >> 24)& 0xff] << 16);
-//#else
-//    *dst++ ^= (L[(s >> 8) & 0xff]      )
-//           ^  (H[(s >> 0) & 0xff]      )
-//           ^  (L[(s >> 24)& 0xff] << 16)
-//           ^  (H[(s >> 16)& 0xff] << 16);
-//#endif
-  };
-
   // Process the data
   for (; src < wordsend; src += sizeof(u32))
   {
     u32 s;
     memcpy(&s, src, sizeof(s));
-    process(s);
+
+    // Use the two lookup tables computed earlier
+    *dst++ ^= (L[(s >> 0) & 0xff]      )
+           ^  (H[(s >> 8) & 0xff]      )
+           ^  (L[(s >> 16)& 0xff] << 16)
+           ^  (H[(s >> 24)& 0xff] << 16);
   }
 
   // A last 16 bit value on its own
@@ -350,7 +339,7 @@ template<> bool ReedSolomon<Galois16>::InternalProcess(const Galois16 &factor, s
   {
     u16 s;
     memcpy(&s, src, sizeof(s));
-    process(s);
+    *(u16 *)dst ^= L[s & 0xff] ^ H[s >> 8];
   }
 #else
   // Treat the buffers as arrays of 16-bit Galois values.

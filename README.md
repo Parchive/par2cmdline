@@ -100,14 +100,14 @@ To cross-compile, name one of the toolchain files in *cmake/toolchains*:
     cmake --build build-windows
 
 There is one for Windows with MinGW-w64 (*x86_64-w64-mingw32.cmake*), one each
-for 64-bit and 32-bit Arm Linux (*aarch64-linux-gnu.cmake* and
-*arm-linux-gnueabihf.cmake*), and one for FreeBSD, which also needs a sysroot
-(*freebsd.cmake* says how to give it one).
+for 64-bit Arm, 32-bit Arm and s390x Linux (*aarch64-linux-gnu.cmake*,
+*arm-linux-gnueabihf.cmake* and *s390x-linux-gnu.cmake*), and one for FreeBSD,
+which also needs a sysroot (*freebsd.cmake* says how to give it one).
 
 With the emulator a toolchain file looks for installed - Wine for Windows,
-qemu-user for Arm - ctest runs the tests of the cross build under it. The test
-scripts run the *par2* executable directly, which for Arm needs qemu registered
-with binfmt_misc, as the qemu-user-static package does.
+qemu-user for Linux - ctest runs the tests of the cross build under it. The test
+scripts run the *par2* executable directly, which for Linux needs qemu
+registered with binfmt_misc, as the qemu-user-static package does.
 
 To use par2cmdline from an application rather than from the command line, see
 *Using par2cmdline as a library* below.
