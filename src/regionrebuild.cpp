@@ -577,6 +577,13 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
   if (failed || stopped)
     return false;
 
+  // The submissions still in the buffers have not been checked
+  for (std::vector<std::shared_future<void> > &submitted : bufferfree)
+  {
+    for (std::shared_future<void> &processed : submitted)
+      ThrowIfFailed(processed);
+  }
+
   // For each output block that has been recomputed
   for (Active &part : active)
   {

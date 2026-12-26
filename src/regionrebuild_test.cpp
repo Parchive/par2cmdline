@@ -23,6 +23,7 @@
 #include <iostream>
 #include <iterator>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #include "libpar2internal.h"
@@ -44,6 +45,9 @@ struct Hooks
   bool               builds = true;     // Whether a processor is built at all
   bool               inits = true;      // Whether Init succeeds
   bool               outputs = true;    // Whether GetOutput succeeds
+  u32                submissions = 0;   // How many submissions have been made
+  u32                failing = 0;       // The submission whose future holds an exception
+  u32                unfinished = 0;    // The first submission whose future is never ready
   u32                chunks = 0;        // How many chunks have ended
   u32                cancelafter = 0;   // Cancel at the end of this chunk
   std::atomic<bool>  cancelled{false};
@@ -65,7 +69,21 @@ public:
   void WaitForAdd(void) override {inner.WaitForAdd();}
   std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
   {
-    return inner.AddInput(data, length, inputindex, factors);
+    std::future<void> processed = inner.AddInput(data, length, inputindex, factors);
+    hooks.submissions++;
+
+    std::promise<void> promise;
+    if (hooks.submissions == hooks.failing)
+    {
+      promise.set_exception(std::make_exception_ptr(std::runtime_error("the submission failed")));
+      return promise.get_future();
+    }
+    if (hooks.unfinished != 0 && hooks.submissions >= hooks.unfinished)
+    {
+      promises.push_back(std::move(promise));
+      return promises.back().get_future();
+    }
+    return processed;
   }
   void EndInput(void) override
   {
@@ -76,9 +94,10 @@ public:
   bool GetOutput(u32 index, void *out) override {return hooks.outputs && inner.GetOutput(index, out);}
 
 private:
-  ReedSolomon<Galois16> rs;
-  ReferenceProcessor    inner;
-  Hooks                &hooks;
+  ReedSolomon<Galois16>            rs;
+  ReferenceProcessor               inner;
+  Hooks                           &hooks;
+  std::vector<std::promise<void> > promises;
 };
 
 // A processor which solves the erasures it is offered itself, counting them
@@ -750,6 +769,54 @@ int test9() {
 }
 
 
+// A submission which fails stops the rebuild, whichever of its chunk's
+// submissions it is, and one still not finished when the input ends is not
+// waited for
+int test10() {
+  const u32 submissions = 2 * 4;
+
+  for (u32 failing = 1; failing <= submissions; ++failing)
+  {
+    BlockSet set("regionrebuild_test10");
+    RegionRebuildOutcome outcome;
+
+    set.memorylimit = BLOCKSIZE / 2;
+    set.hooks.failing = failing;
+
+    bool thrown = false;
+    try
+    {
+      if (set.IntoNewFile({1}))
+        set.Rebuild(outcome);
+    }
+    catch (const std::runtime_error &)
+    {
+      thrown = true;
+    }
+
+    if (!thrown || !outcome.writing || !outcome.byteswritten.empty())
+    {
+      std::cerr << "test10: submission " << failing << " of " << submissions
+                << " failed and the rebuild carried on" << std::endl;
+      return 1;
+    }
+  }
+
+  BlockSet set("regionrebuild_test10");
+  RegionRebuildOutcome outcome;
+
+  set.hooks.unfinished = 3;
+  if (!set.IntoNewFile({1}) || set.Rebuild(outcome) != eSuccess
+      || BlockSet::Contents(set.target) != set.original)
+  {
+    std::cerr << "test10: submissions not finished when the input ended stopped the rebuild" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -785,6 +852,10 @@ int main() {
   }
   if (test9()) {
     std::cerr << "FAILED: test9" << std::endl;
+    return 1;
+  }
+  if (test10()) {
+    std::cerr << "FAILED: test10" << std::endl;
     return 1;
   }
 

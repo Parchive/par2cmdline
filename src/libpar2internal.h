@@ -211,7 +211,9 @@ typedef unsigned int     size_t;
 #include <ctype.h>
 #include <iomanip>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -343,6 +345,15 @@ namespace par2
 inline u8 *AllocateBytes(const size_t count)
 {
   return new (std::nothrow) u8[count];
+}
+
+// Throw what a submission to a processor failed with, when it has finished and
+// did fail
+template<typename Future>
+void ThrowIfFailed(Future &processed)
+{
+  if (processed.valid() && processed.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    processed.get();
 }
 
 } // namespace par2
