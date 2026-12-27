@@ -24,6 +24,7 @@
 #include <atomic>
 #include <set>
 
+#include "packetreader.h"
 #include "regionrebuild.h"
 
 namespace par2
@@ -166,47 +167,6 @@ protected:
   Result RepairFiles(const size_t memorylimit, const std::string &basepath,
                      bool verifyafter = true, const bool inplacerepair = false);
 
-  // A packet read from a PAR2 file. Only the member for its type is set.
-  struct LoadedPacket
-  {
-    MD5Hash                                setid;
-    std::unique_ptr<RecoveryPacket>        recovery;
-    std::unique_ptr<VerificationPacket>    verification;
-    std::unique_ptr<DescriptionPacket>     description;
-    std::unique_ptr<MainPacket>            main;
-    std::unique_ptr<CreatorPacket>         creator;
-    std::unique_ptr<UnicodeFilenamePacket> unicodename;
-  };
-
-  // A packet found by its magic and length, and what checking its hash found
-  struct FoundPacket
-  {
-    enum State {unchecked, cancelled, invalid, valid};
-
-    u64           offset = 0;
-    PACKET_HEADER header;
-    State         state = unchecked;
-  };
-
-  // Finds, checks and loads the packets of an opened PAR2 file, reading through
-  // buffer
-  struct PacketReader
-  {
-    DiskFile *diskfile;
-    u64       filesize;
-    u8       *buffer;
-    size_t    buffersize;
-
-    // Find the next packet at or after offset whose header has the magic and a
-    // usable length, false when there is none
-    bool Find(u64 &offset, PACKET_HEADER &header) const;
-    // Check a found packet's hash with md5, from data when it holds the whole
-    // packet
-    void Check(FoundPacket &found, const u8 *data, MD5Stream &md5) const;
-    // Load a checked packet, false if it is not of a type the set uses
-    bool Load(const FoundPacket &found, LoadedPacket &packet) const;
-  };
-
   // What reading one PAR2 file found, before it is added to the set
   struct PacketFile
   {
@@ -215,9 +175,8 @@ protected:
     std::unique_ptr<DiskFile> created;          // Set when diskfile is new
     bool                      read = false;     // Whether it was opened and read
     bool                      finished = false; // Whether its reading is over, read or not
-    bool                      cutshort = false; // A cancel stopped the reading before its end
     u64                       filesize = 0;
-    std::vector<LoadedPacket> packets;
+    PacketsRead               found;
   };
 
   // Load packets from the specified file, clearing opened if it could not be opened
@@ -228,9 +187,8 @@ protected:
   bool PacketFileAlreadyLoaded(const std::string &filename, bool reread);
   // Open a PAR2 file to be read, false if it cannot be
   bool OpenPacketFile(PacketFile &file);
-  // Read the packets of an opened PAR2 file and close it, checking their hashes
-  // on pool when there is one with no more than budget bytes of the file in
-  // memory at once. Safe to run on several files at once.
+  // Read the packets of an opened PAR2 file and close it. Safe to run on several
+  // files at once.
   void ReadPacketFile(PacketFile &file, ProgressMeter<u64> &progress, TaskPool *pool,
                       size_t budget);
   // Add what was read from a PAR2 file to the set
