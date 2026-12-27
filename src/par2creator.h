@@ -125,7 +125,7 @@ protected:
   // Allocate memory buffers for reading and writing data to disk.
   bool AllocateBuffers(void);
 
-  // Compute the Reed Solomon matrix
+  // Compute the Reed Solomon matrix, unless it has been already
   bool ComputeRSMatrix(void);
 
   // Read source data, process it through the RS matrix and write it to disk.
@@ -217,6 +217,8 @@ protected:
                                                     // be written to which recovery file.
 
   ReedSolomon<Galois16> rs;   // The Reed Solomon matrix.
+  bool matrixcomputed;        // Whether it has been computed, which only a processor
+                              // given the factors needs.
 
   bool deferhashcomputation; // If we have enough memory to compute all recovery data
                              // in one pass, then we can defer the computation of
