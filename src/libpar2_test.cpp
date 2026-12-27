@@ -3146,6 +3146,41 @@ int test34() {
   return failed;
 }
 
+// A packet whose length would end it past the largest offset there is gets
+// passed over, whether or not its hash is right
+int test35() {
+  const std::string name = "libpar2_test35";
+  const std::string parfile = name + ".par2";
+  WriteTestFile(name, TestData(5000, 31));
+  WriteSet(parfile, {name}, 1);
+
+  const std::vector<char> read = ReadFile(parfile);
+  const std::string set(read.begin(), read.end());
+  const std::string hashed = set.substr(32, 16) + std::string("PAR 2.0\0Creator\0", 16);
+
+  int failed = 0;
+  for (bool validhash : {false, true}) {
+    WriteTestFile(parfile, set + std::string("PAR2\0PKT", 8) + LittleEndian(~(u64)3, 8)
+                           + (validhash ? MD5Text(hashed) : std::string(16, 'x')) + hashed);
+    for (u32 threads : {1, 4}) {
+      Par2Verifier verifier("");
+      verifier.SetThreadCounts(threads, 1);
+      verifier.AddPar2File(parfile);
+      const Result result = verifier.Verify();
+      if (result != eSuccess) {
+        std::cerr << "a set with a packet of a wrong length returned " << result << " with " << threads
+                  << " threads" << std::endl;
+        failed = 1;
+      }
+    }
+  }
+
+  remove(name.c_str());
+  remove(parfile.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3290,6 +3325,10 @@ int main() {
   }
   if (test34()) {
     std::cerr << "FAILED: test34" << std::endl;
+    return 1;
+  }
+  if (test35()) {
+    std::cerr << "FAILED: test35" << std::endl;
     return 1;
   }
 
