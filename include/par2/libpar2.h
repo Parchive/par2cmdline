@@ -513,6 +513,9 @@ public:
   // eCancelled means a cancel stopped the reading part way through. The file
   // is not remembered, and naming it again after ClearCancel reads the rest.
   //
+  // A PAR2 file which could not be read to its end is reported to OnError, and
+  // what was read of it is kept. Naming it or the set again reads it again.
+  //
   // Adding a file after Verify has run is allowed: the next Verify starts a
   // fresh pass over the data, so it reflects both the added file and whatever
   // is on disk at that point.

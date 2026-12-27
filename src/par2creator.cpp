@@ -827,7 +827,9 @@ bool Par2SetCreator::InitialiseOutputFiles(void)
 
   // Allocate the recovery files
   {
-    recoveryfiles.resize(recoveryfilecount+1, DiskFile(&errorlog)); // pass default constructor.
+    recoveryfiles.clear();
+    while (recoveryfiles.size() < (size_t)recoveryfilecount + 1)
+      recoveryfiles.emplace_back(&errorlog);
 
     // Sort critical packets, so we get consistency.
     criticalpackets.sort(CriticalPacket::CompareLess);
@@ -837,7 +839,7 @@ bool Par2SetCreator::InitialiseOutputFiles(void)
       const MD5Hash &setid = mainpacket->SetId();
       std::vector<RecoveryPacket>::iterator recoverypacket = recoverypackets.begin();
 
-      std::vector<DiskFile>::iterator recoveryfile = recoveryfiles.begin();
+      std::deque<DiskFile>::iterator recoveryfile = recoveryfiles.begin();
       std::vector<FileAllocation>::iterator fileallocation = fileallocations.begin();
 
       // For each recovery file:
@@ -929,7 +931,7 @@ bool Par2SetCreator::InitialiseOutputFiles(void)
 // Delete every recovery file created so far, so that a create which stops
 // part way leaves nothing of the set behind.
 //
-// The vector itself is left in place: recoverypackets and criticalpacketentries
+// The list itself is left in place: recoverypackets and criticalpacketentries
 // hold pointers into it.
 void Par2SetCreator::DeleteIncompleteRecoveryFiles(void)
 {
@@ -1249,7 +1251,7 @@ bool Par2SetCreator::CloseFiles(void)
 
   // Close each recovery file, which writes out what is still buffered
   bool closed = true;
-  for (std::vector<DiskFile>::iterator recoveryfile = recoveryfiles.begin();
+  for (std::deque<DiskFile>::iterator recoveryfile = recoveryfiles.begin();
        recoveryfile != recoveryfiles.end();
        ++recoveryfile)
   {

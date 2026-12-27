@@ -51,8 +51,9 @@ struct PacketsRead
 {
   enum Ending
   {
-    atend,      // Read to the end, or as far as it could be read
-    cancelled   // Stopped before that by a cancel
+    atend,      // Read to the end
+    cancelled,  // Stopped before that by a cancel
+    failed      // A read failed, so packets may be missing
   };
 
   std::vector<LoadedPacket> packets;   // In file order, whichever set they belong to

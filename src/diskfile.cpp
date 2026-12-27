@@ -54,6 +54,9 @@ namespace par2
 
 DiskFile::Failure::~Failure(void)
 {
+  if (code == ecFileReadFailed)
+    file.readfailed.store(true, std::memory_order_relaxed);
+
   if (file.errorlog)
     file.errorlog->Record(code, message.str(), name);
 }
@@ -260,6 +263,7 @@ bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 
   filename = _filename;
   filesize = _filesize;
+  readfailed = false;
 
   std::wstring wfilename;
   if (!utf8::Utf8ToWide(_filename, wfilename))
@@ -821,6 +825,7 @@ bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 
   filename = _filename;
   filesize = _filesize;
+  readfailed = false;
 
   if (_filesize > (u64)MaxOffset)
   {

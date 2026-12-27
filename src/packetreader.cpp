@@ -426,6 +426,9 @@ PacketsRead ReadPackets(DiskFile &file, const PacketReadSettings &settings)
       progress.Add(reached - counted);
   }
 
+  if (read.ending == PacketsRead::atend && diskfile->ReadFailed())
+    read.ending = PacketsRead::failed;
+
   return read;
 }
 
