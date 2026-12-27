@@ -164,6 +164,7 @@ add_library(libpar2 STATIC
   src/letype.h
   src/mainpacket.cpp src/mainpacket.h
   src/md5.cpp src/md5.h
+  src/packetreader.cpp src/packetreader.h
   src/par2creator.cpp src/par2creator.h
   src/par2creatorsourcefile.cpp src/par2creatorsourcefile.h
   src/par2fileformat.cpp src/par2fileformat.h
