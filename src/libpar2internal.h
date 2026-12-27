@@ -303,7 +303,6 @@ typedef enum
 #include "par2fileformat.h"
 #include "reedsolomon.h"
 #include "damageplan.h"
-#include "erasuresolutions.h"
 #include "reference_processor.h"
 
 #include "diskfile.h"
