@@ -296,6 +296,15 @@ protected:
   // file of the set, and blocksfound is how many of its blocks were found.
   bool MatchDataFile(DiskFile *diskfile, Par2RepairerSourceFile *&sourcefile, const std::string &basepath, ProgressMeter<u64> &progress, const bool renameonly, Par2FileResult &result);
 
+  // Compute the hashes of a file which is not being searched for blocks. False
+  // when it could not be read, or was cancelled.
+  bool HashWholeFile(DiskFile *diskfile, ProgressMeter<u64> &progress, MD5Hash &hashfull, MD5Hash &hash16k);
+
+  // Record a file with these hashes as the complete version of a source file
+  // which has no verification packet. False when it is not a match for it, or
+  // another file has been recorded already.
+  bool ClaimWholeFile(DiskFile *diskfile, const MD5Hash &hashfull, const MD5Hash &hash16k, Par2RepairerSourceFile *sourcefile);
+
   // Check the blocks of a source file at the offsets where they are expected
   // to be found. One thread reads the file in order while the others check the
   // blocks it has read. This is much faster than the sliding window scan below,

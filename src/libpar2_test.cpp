@@ -2940,6 +2940,212 @@ int test32() {
   return failed;
 }
 
+static void WriteTestFile(const std::string &filename, const std::string &data) {
+  std::ofstream(filename, std::ofstream::out | std::ofstream::binary) << data;
+}
+
+static std::string TestData(size_t size, int seed) {
+  std::string data;
+  for (size_t i = 0; i < size; ++i)
+    data += (char)(i * seed + i / 256 + i / 4099);
+  return data;
+}
+
+static std::string LittleEndian(u64 value, size_t bytes) {
+  std::string text;
+  for (size_t i = 0; i < bytes; ++i)
+    text += (char)(value >> (8 * i));
+  return text;
+}
+
+static std::string MD5Text(const std::string &data) {
+  MD5Context context;
+  context.Update(data.data(), data.size());
+  MD5Hash hash;
+  context.Final(hash);
+  return std::string((const char*)hash.hash, sizeof(hash.hash));
+}
+
+// Write a set with no recovery blocks which has block hashes for only the first
+// few files. Other creators write none for empty files, which Create leaves out.
+static void WriteSet(const std::string &filename, const std::vector<std::string> &files, size_t hashed) {
+  const size_t blocksize = 4096;
+  std::vector<std::string> packets;
+  std::set<std::string> ids;   // Backwards, as they are sorted from the last byte
+
+  for (size_t i = 0; i < files.size(); ++i) {
+    const std::vector<char> read = ReadFile(files[i]);
+    const std::string data(read.begin(), read.end());
+    const std::string about = MD5Text(data.substr(0, 16384)) + LittleEndian(data.size(), 8) + files[i];
+    const std::string id = MD5Text(about);
+    ids.insert(std::string(id.rbegin(), id.rend()));
+    packets.push_back(std::string("PAR 2.0\0FileDesc", 16) + id + MD5Text(data) + about
+                      + std::string((4 - files[i].size() % 4) % 4, 0));
+
+    std::string hashes = std::string("PAR 2.0\0IFSC\0\0\0\0", 16) + id;
+    for (size_t offset = 0; offset < data.size(); offset += blocksize) {
+      std::string block = data.substr(offset, blocksize);
+      block.resize(blocksize);
+      hashes += MD5Text(block) + LittleEndian(~0 ^ CRCUpdateBlock(~0, blocksize, block.data()), 4);
+    }
+    if (i < hashed)
+      packets.push_back(hashes);
+  }
+
+  std::string mainbody = LittleEndian(blocksize, 8) + LittleEndian(files.size(), 4);
+  for (const std::string &id : ids)
+    mainbody.append(id.rbegin(), id.rend());
+  packets.push_back(std::string("PAR 2.0\0Main\0\0\0\0", 16) + mainbody);
+
+  std::ofstream set(filename, std::ofstream::out | std::ofstream::binary);
+  for (const std::string &packet : packets) {
+    const std::string body = MD5Text(mainbody) + packet;
+    set << std::string("PAR2\0PKT", 8) << LittleEndian(32 + body.size(), 8) << MD5Text(body) << body;
+  }
+}
+
+// Remove the verification packets of the files which have this many blocks
+static void LoseVerificationPackets(const std::string &filename, u64 blocks) {
+  const std::vector<char> set = ReadFile(filename);
+  std::ofstream left(filename, std::ofstream::out | std::ofstream::binary);
+  for (size_t offset = 0; offset < set.size(); ) {
+    PACKET_HEADER header;
+    memcpy(&header, &set[offset], sizeof(header));
+    const size_t length = (size_t)(u64)header.length;
+    if (header.type != fileverificationpacket_type
+        || length != sizeof(FILEVERIFICATIONPACKET) + blocks * sizeof(FILEVERIFICATIONENTRY))
+      left.write(&set[offset], (std::streamsize)length);
+    offset += length;
+  }
+}
+
+// Collects which files of the set a verify reports as found whole
+class FileRecorder : public Par2Observer
+{
+public:
+  void OnFileDone(Phase, const Par2FileResult &result) override
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (result.complete)
+      matched.insert(result.matchedfilename);
+  }
+
+  std::set<std::string> matched;
+
+private:
+  std::mutex mutex;
+};
+
+// Files which are the same and have no block hashes are each found under their
+// own names, and wherever they are found every one of them is, however many
+// are checked at once
+int test33() {
+  const std::string name = "libpar2_test33";
+  const std::string content = TestData(5 * 4096 - 100, 31);
+  struct Case {
+    const char *what;
+    std::string data;
+    size_t      hashed;   // How many of them have block hashes
+  };
+  const Case cases[] = {{"empty files", "", 0}, {"files", content, 0}, {"files, half with hashes,", content, 4}};
+
+  int failed = 0;
+  for (const Case &testcase : cases) {
+    // The first is not like the others, but has blocks in common with them
+    std::vector<std::string> files = {name + ".data"};
+    WriteTestFile(files[0], content + TestData(8192, 37));
+    for (int i = 0; i < 8; ++i) {
+      files.push_back(name + "." + std::to_string(i));
+      WriteTestFile(files.back(), testcase.data);
+    }
+    WriteSet(name + ".par2", files, 1 + testcase.hashed);
+
+    for (bool renamed : {false, true}) {
+      std::vector<std::string> extrafiles;
+      for (size_t i = 1; renamed && i < files.size(); ++i) {
+        extrafiles.push_back(files[i] + ".x");
+        rename(files[i].c_str(), extrafiles.back().c_str());
+      }
+
+      // The first run checks one file at a time, and the others eight
+      for (u32 run = 0; run < 50; ++run) {
+        FileRecorder recorder;
+        Par2Verifier verifier("");
+        verifier.SetObserver(&recorder);
+        verifier.SetThreadCounts(8, run == 0 ? 1 : 8);
+        verifier.AddPar2File(name + ".par2");
+        const Result result = verifier.Verify(extrafiles);
+        Par2VerifyResult found;
+        verifier.GetVerifyResult(&found);
+
+        if (result != (renamed ? eRepairPossible : eSuccess) || found.missingblockcount != 0
+            || ((run == 0 || !renamed) && recorder.matched.size() != files.size())) {
+          std::cerr << "8 " << testcase.what << (renamed ? " under other names" : " in place") << " returned "
+                    << result << " on run " << run << ", with " << recorder.matched.size() << " found whole" << std::endl;
+          failed = 1;
+          break;
+        }
+      }
+
+      for (const std::string &extrafile : extrafiles)
+        remove(extrafile.c_str());
+    }
+
+    for (const std::string &file : files)
+      remove(file.c_str());
+    remove((name + ".par2").c_str());
+  }
+
+  return failed;
+}
+
+// A file with no block hashes is rebuilt when it is damaged, and its blocks are
+// used to rebuild another when it is not
+int test34() {
+  const std::string name = "libpar2_test34";
+  const std::vector<std::string> files = {name + ".hashed", name + ".unhashed"};
+  const std::vector<std::string> data = {TestData(5 * 4096 - 10, 31), TestData(6 * 4096 - 10, 37)};
+  const std::vector<std::string> setfiles = {name + ".par2", name + ".vol0+6.par2"};
+
+  int failed = 0;
+  for (size_t damaged = 0; damaged < files.size(); ++damaged) {
+    WriteTestFile(files[0], data[0]);
+    WriteTestFile(files[1], data[1]);
+    Par2Creator creator("");
+    creator.SetSourceFiles(files);
+    creator.SetBlockSize(4096);
+    creator.SetRecoveryBlockCount(6);
+    creator.SetRecoveryFileScheme(scUniform, 1);
+    creator.Create(name);
+    for (const std::string &setfile : setfiles)
+      LoseVerificationPackets(setfile, 6);
+
+    std::string wrong = data[damaged];
+    wrong[17000] ^= 1;
+    WriteTestFile(files[damaged], wrong);
+
+    Par2Verifier verifier("");
+    verifier.AddPar2File(setfiles[0]);
+    const Result verified = verifier.Verify();
+    const Result repaired = verifier.Repair();
+    const std::vector<char> rebuilt = ReadFile(files[damaged]);
+    if (verified != eRepairPossible || repaired != eSuccess
+        || std::string(rebuilt.begin(), rebuilt.end()) != data[damaged]) {
+      std::cerr << "repairing " << files[damaged] << " returned " << verified << " and " << repaired << std::endl;
+      failed = 1;
+    }
+
+    remove((files[damaged] + ".1").c_str());
+    for (const std::string &setfile : setfiles)
+      remove(setfile.c_str());
+  }
+
+  for (const std::string &file : files)
+    remove(file.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3076,6 +3282,14 @@ int main() {
   }
   if (test32()) {
     std::cerr << "FAILED: test32" << std::endl;
+    return 1;
+  }
+  if (test33()) {
+    std::cerr << "FAILED: test33" << std::endl;
+    return 1;
+  }
+  if (test34()) {
+    std::cerr << "FAILED: test34" << std::endl;
     return 1;
   }
 
