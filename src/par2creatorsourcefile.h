@@ -44,10 +44,12 @@ public:
   ~Par2CreatorSourceFile(void);
 
   // Open the source file and compute the Hashes and CRCs.
+  // wholeblocks says there is memory to read a block at a time, so that the
+  // hasher can take them. It makes no difference when deferhashcomputation is set.
   // cancelled asks the read to stop part way through a large file, which is
   // the only way a create of one big file can be stopped while it is hashed.
   // errorlog records why the file could not be read.
-  bool Open(const std::string &extrafile, u64 blocksize, bool deferhashcomputation, const std::string &basepath, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled = 0, ErrorLog *errorlog = 0);
+  bool Open(const std::string &extrafile, u64 blocksize, bool deferhashcomputation, bool wholeblocks, const std::string &basepath, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled = 0, ErrorLog *errorlog = 0);
   void Close(void);
 
   // Recover the file description and file verification packets
@@ -66,8 +68,8 @@ public:
   // Update the file hash and the block crc and hashes
   void UpdateHashes(u32 blocknumber, const void *buffer, size_t length);
 
-  // Finish computation of the file hash
-  void FinishHashes(void);
+  // Finish computation of the file hash, and return that of its first 16k
+  MD5Hash FinishHashes(void);
 
   // How many blocks does this source file use
   u32 BlockCount(void) const {return blockcount;}
@@ -79,6 +81,15 @@ public:
   bool Opened(void) const {return opened;}
 
 protected:
+  // Compute the file id from the packets and store it in them
+  void StoreFileId(MD5Stream &md5);
+
+  // Build the hasher and start it on the file
+  bool CreateHasher(u64 blocksize, const Backends &backends);
+
+  // Read the file a block at a time and hash it and its blocks with the hasher
+  bool HashWholeBlocks(u64 blocksize, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled);
+
   DescriptionPacket  *descriptionpacket;  // The file description packet.
   VerificationPacket *verificationpacket; // The file verification packet.
   UnicodeFilenamePacket *unicodefilenamepacket; // The unicode filename packet, if the name needs one.

@@ -56,7 +56,7 @@ Par2CreatorSourceFile::~Par2CreatorSourceFile(void)
 // 16k of the file, and then compute the FileId and store the results
 // in a file description packet and a file verification packet.
 
-bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bool deferhashcomputation, const std::string &basepath, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled, ErrorLog *errorlog)
+bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bool deferhashcomputation, bool wholeblocks, const std::string &basepath, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled, ErrorLog *errorlog)
 {
   // Get the filename and filesize
   diskfilename = extrafile;
@@ -127,24 +127,26 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
     descriptionpacket->Hash16k(hash);
 
     // Compute the fileid and store it in the verification packet.
-    descriptionpacket->ComputeFileId(*md5);
-    verificationpacket->FileId(descriptionpacket->FileId());
-    if (unicodefilenamepacket)
-      unicodefilenamepacket->FileId(descriptionpacket->FileId());
+    StoreFileId(*md5);
 
     // Allocate a hasher for the block and file hashes computed
     // during the recovery data generation phase
-    HasherConfig config;
-
-    hasher = backends.hasher
-      ? backends.hasher(config)
-      : std::unique_ptr<Hasher>(new ReferenceHasher());
-
-    if (!hasher || !hasher->Init(filesize, (size_t)blocksize, true))
+    if (!CreateHasher(blocksize, backends))
     {
       diskfile->Close();
       return false;
     }
+  }
+  else if (wholeblocks)
+  {
+    if (!HashWholeBlocks(blocksize, progress, backends, cancelled))
+    {
+      diskfile->Close();
+      return false;
+    }
+
+    // Compute the fileid and store it in the verification packet.
+    StoreFileId(*NewMD5Stream(backends));
   }
   else
   {
@@ -252,11 +254,59 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
     delete [] buffer;
 
     // Compute the fileid and store it in the verification packet.
-    descriptionpacket->ComputeFileId(*blockmd5);
-    verificationpacket->FileId(descriptionpacket->FileId());
-    if (unicodefilenamepacket)
-      unicodefilenamepacket->FileId(descriptionpacket->FileId());
+    StoreFileId(*blockmd5);
   }
+
+  return true;
+}
+
+void Par2CreatorSourceFile::StoreFileId(MD5Stream &md5)
+{
+  descriptionpacket->ComputeFileId(md5);
+  verificationpacket->FileId(descriptionpacket->FileId());
+  if (unicodefilenamepacket)
+    unicodefilenamepacket->FileId(descriptionpacket->FileId());
+}
+
+bool Par2CreatorSourceFile::CreateHasher(u64 blocksize, const Backends &backends)
+{
+  HasherConfig config;
+
+  hasher = backends.hasher
+    ? backends.hasher(config)
+    : std::unique_ptr<Hasher>(new ReferenceHasher());
+
+  return hasher && hasher->Init(filesize, (size_t)blocksize, true);
+}
+
+bool Par2CreatorSourceFile::HashWholeBlocks(u64 blocksize, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled)
+{
+  if (!CreateHasher(blocksize, backends))
+    return false;
+
+  const std::unique_ptr<u8[]> buffer(new u8[(size_t)blocksize]);
+
+  for (u32 blocknumber=0; blocknumber<blockcount; blocknumber++)
+  {
+    if (cancelled && cancelled->load(std::memory_order_relaxed))
+      return false;
+
+    const u64 offset = blocknumber * blocksize;
+    const size_t want = (size_t)std::min(filesize-offset, blocksize);
+
+    if (!diskfile->Read(offset, buffer.get(), want))
+      return false;
+
+    // The last block is hashed padded out to its full length
+    memset(&buffer[want], 0, (size_t)blocksize - want);
+
+    UpdateHashes(blocknumber, buffer.get(), (size_t)blocksize);
+
+    progress.Add(want);
+  }
+
+  descriptionpacket->Hash16k(FinishHashes());
+  hasher.reset();
 
   return true;
 }
@@ -325,21 +375,18 @@ void Par2CreatorSourceFile::UpdateHashes(u32 blocknumber, const void *buffer, si
   verificationpacket->SetBlockHashAndCRC(blocknumber, blockhash, blockcrc);
 }
 
-void Par2CreatorSourceFile::FinishHashes(void)
+MD5Hash Par2CreatorSourceFile::FinishHashes(void)
 {
   assert(hasher);
 
-  // Finish computation of the full file hash. The 16k hash was stored when
-  // the file was opened
-  u8 hashfull[16];
-  u8 hash16k[16];
-  hasher->EndFile(hashfull, hash16k);
+  MD5Hash hashfull;
+  MD5Hash hash16k;
+  hasher->EndFile(hashfull.hash, hash16k.hash);
 
-  MD5Hash hash;
-  memcpy(hash.hash, hashfull, 16);
+  // Store the full hash in the description packet
+  descriptionpacket->HashFull(hashfull);
 
-  // Store it in the description packet
-  descriptionpacket->HashFull(hash);
+  return hash16k;
 }
 
 } // namespace par2

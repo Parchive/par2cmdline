@@ -196,9 +196,173 @@ int test1() {
   return failed;
 }
 
+// Counts the blocks submitted to it, and once cancelling is set asks the
+// create to stop at the first of them
+class CountingHasher : public ReferenceHasher
+{
+public:
+  CountingHasher(std::atomic<u32> *_submitted, Par2Creator *_cancelling)
+    : submitted(_submitted), cancelling(_cancelling) {}
+
+  void SubmitBlocks(const void *data, u32 count, size_t filelength) override
+  {
+    *submitted += count;
+    if (cancelling)
+      cancelling->Cancel();
+    ReferenceHasher::SubmitBlocks(data, count, filelength);
+  }
+
+private:
+  std::atomic<u32> *submitted;
+  Par2Creator *cancelling;
+};
+
+// The blocks of a create are hashed by the hasher it is given whenever a block
+// of each file hashed at once fits the memory limit, and the set is the same
+// when they are not
+int test2() {
+  struct Case {
+    const char *name;
+    u64         blocksize;
+    u32         recoveryblocks;
+    size_t      memorylimit;
+    u32         filethreads;
+    bool        given;
+  };
+  const Case cases[] = {
+    {"recovery data which fits the memory limit", 524288, 3, 16 * smallestlimit, 2, true},
+    {"recovery data which does not fit", 524288, 3, smallestlimit, 2, true},
+    {"no recovery data", 524288, 0, smallestlimit, 2, true},
+    {"a block for one file at once", 1048576, 3, smallestlimit, 1, true},
+    {"no room for a block of each of two files", 1048576, 3, smallestlimit, 2, false},
+    {"no room for a block", 1048580, 3, smallestlimit, 1, false},
+  };
+
+  int failed = 0;
+
+  for (const Case &testcase : cases) {
+    const u64 blocksize = testcase.blocksize;
+    const std::vector<size_t> sizes = {1, 16383, 16384, 16385, (size_t)blocksize, (size_t)(2 * blocksize + 777)};
+
+    std::vector<std::string> files;
+    u32 blocks = 0;
+    for (size_t size : sizes) {
+      files.push_back("par2creator_test2." + std::to_string(files.size()) + ".data");
+      WriteTestFile(files.back(), size);
+      blocks += (u32)((size + blocksize - 1) / blocksize);
+    }
+
+    std::vector<std::string> sets[2];
+    std::atomic<u32> hashers(0);
+    std::atomic<u32> submitted(0);
+
+    for (int counted = 0; counted < 2; ++counted) {
+      Backends backends;
+      if (counted) {
+        backends.hasher = [&](const HasherConfig &) {
+          ++hashers;
+          return std::unique_ptr<Hasher>(new CountingHasher(&submitted, 0));
+        };
+      }
+
+      Par2Creator creator("", backends);
+      creator.SetSourceFiles(files);
+      creator.SetBlockSize(blocksize);
+      creator.SetRecoveryBlockCount(testcase.recoveryblocks);
+      if (testcase.recoveryblocks > 0)
+        creator.SetRecoveryFileScheme(scUniform, 1);
+      creator.SetMemoryLimit(counted ? testcase.memorylimit : 64 * smallestlimit);
+      creator.SetThreadCounts(2, testcase.filethreads);
+
+      const Result result = creator.Create("par2creator_test2");
+      sets[counted] = TakeSet("par2creator_test2", testcase.recoveryblocks);
+      if (result != eSuccess) {
+        std::cerr << "creating with " << testcase.name << " returned " << result << std::endl;
+        failed = 1;
+      }
+    }
+
+    if (sets[0] != sets[1] || sets[1][0].empty()) {
+      std::cerr << "creating with " << testcase.name << " wrote a different set" << std::endl;
+      failed = 1;
+    }
+
+    if (hashers != (testcase.given ? files.size() : 0) || submitted != (testcase.given ? blocks : 0)) {
+      std::cerr << "creating with " << testcase.name << " built " << hashers << " hashers for "
+                << files.size() << " files, and gave them " << submitted << " of " << blocks << " blocks" << std::endl;
+      failed = 1;
+    }
+
+    for (const std::string &file : files)
+      remove(file.c_str());
+  }
+
+  return failed;
+}
+
+// A cancel stops the hashing between two blocks of a file, and a hasher which
+// does not take the file on fails the create, with nothing left of the set
+int test3() {
+  const std::string datafile = "par2creator_test3.data";
+  const u64 blocksize = 524288;
+  WriteTestFile(datafile, 4 * blocksize);
+
+  class RefusingHasher : public ReferenceHasher
+  {
+  public:
+    bool Init(u64, size_t, bool) override {return false;}
+  };
+
+  int failed = 0;
+
+  for (bool cancels : {true, false}) {
+    std::atomic<u32> submitted(0);
+    Par2Creator *cancelling = 0;
+    Backends backends;
+    backends.hasher = [&](const HasherConfig &) {
+      return cancels ? std::unique_ptr<Hasher>(new CountingHasher(&submitted, cancelling))
+                     : std::unique_ptr<Hasher>(new RefusingHasher);
+    };
+
+    Par2Creator creator("", backends);
+    cancelling = &creator;
+    creator.SetSourceFiles({datafile});
+    creator.SetBlockSize(blocksize);
+    creator.SetRecoveryBlockCount(3);
+    creator.SetRecoveryFileScheme(scUniform, 1);
+    creator.SetMemoryLimit(smallestlimit);
+
+    const Result result = creator.Create("par2creator_test3");
+    const std::vector<std::string> set = TakeSet("par2creator_test3", 3);
+
+    if (result != (cancels ? eCancelled : eFileIOError) || submitted != (cancels ? 1 : 0)) {
+      std::cerr << "creating with a hasher which " << (cancels ? "cancels" : "refuses the file")
+                << " returned " << result << " after " << submitted << " blocks" << std::endl;
+      failed = 1;
+    } else if (!set[0].empty() || !set[1].empty()) {
+      std::cerr << "a create which stopped while hashing left some of the set" << std::endl;
+      failed = 1;
+    }
+  }
+
+  remove(datafile.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
+    return 1;
+  }
+
+  if (test2()) {
+    std::cerr << "FAILED: test2" << std::endl;
+    return 1;
+  }
+
+  if (test3()) {
+    std::cerr << "FAILED: test3" << std::endl;
     return 1;
   }
 

@@ -509,6 +509,10 @@ bool Par2SetCreator::OpenSourceFiles(void)
 
   ProgressMeter<u64> progress(mttotalsize, phHashing, observer);
 
+  // Whether a block of each file hashed at once fits the memory limit
+  const u64 filesatonce = std::max<u64>(1, std::min<u64>(GetFileThreads(), extrafiles.size()));
+  const bool wholeblocks = blocksize <= memorylimit / filesatonce;
+
   foreach_parallel(extrafiles, GetFileThreads(), [&](const std::string &extrafile)
   {
     if (openfailed || IsCancelled())
@@ -529,7 +533,7 @@ bool Par2SetCreator::OpenSourceFiles(void)
       observer->OnFile(progress.GetPhase(), reported);
 
     // Open the source file and compute its Hashes and CRCs.
-    if (!sourcefile->Open(extrafile, blocksize, deferhashcomputation, basepath, progress, backends, &cancelled, &errorlog))
+    if (!sourcefile->Open(extrafile, blocksize, deferhashcomputation, wholeblocks, basepath, progress, backends, &cancelled, &errorlog))
     {
       Par2FileResult result;
       result.filename = reported;
