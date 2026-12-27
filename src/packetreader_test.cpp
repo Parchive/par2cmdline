@@ -61,13 +61,14 @@ static std::string Recovery(u8 exponent, u64 extra = 0)
 }
 
 // Read the packets of a file which holds this, giving the set and the exponent
-// or type of each, on a pool with this many threads or none
-static std::string Read(const std::string &contents, TaskPool *pool, size_t budget)
+// or type of each and how it ended, on a pool or none. The file is opened as
+// one which is longer than it is by missing.
+static std::string Read(const std::string &contents, TaskPool *pool, size_t budget, size_t missing = 0)
 {
   std::ofstream(FILENAME, std::ofstream::out | std::ofstream::binary) << contents;
 
   DiskFile file;
-  if (!file.Open(FILENAME))
+  if (!file.Open(FILENAME, contents.size() + missing))
     return "not opened";
 
   const Backends backends;
@@ -83,7 +84,8 @@ static std::string Read(const std::string &contents, TaskPool *pool, size_t budg
     found += " ";
   }
 
-  return found + (read.ending == PacketsRead::atend ? "end" : "cancelled") + (file.IsOpen() ? "" : ", closed");
+  static const char *const endings[] = {"end", "cancelled", "failed"};
+  return found + endings[read.ending] + (file.IsOpen() ? "" : ", closed");
 }
 
 // How much of a file of this size to hold in memory: all of it, a few packets
@@ -226,6 +228,35 @@ int test3()
   return 0;
 }
 
+// The packets before the place a file cannot be read past are kept, and the
+// reading does not count as having reached the end
+int test4()
+{
+  const std::string whole = Recovery(0) + Recovery(1) + Recovery(2) + Recovery(3);
+
+  TaskPool pool(4);
+  for (TaskPool *checking : {(TaskPool*)0, &pool})
+  {
+    // Between two packets, in a header and in a body
+    for (size_t extra : {(size_t)0, (size_t)20, (size_t)500})
+    {
+      const size_t size = 2 * RECOVERYSIZE + extra;
+      for (size_t budget : Budgets(whole.size()))
+      {
+        const std::string found = Read(whole.substr(0, size), checking, budget, whole.size() - size);
+        if (found != "1:0 1:1 failed")
+        {
+          std::cerr << "test4: " << (checking ? "a pool" : "one thread") << " with " << budget
+                    << " bytes and " << size << " which can be read found " << found << std::endl;
+          return 1;
+        }
+      }
+    }
+  }
+
+  return 0;
+}
+
 int main()
 {
   int failed = 0;
@@ -242,6 +273,11 @@ int main()
   if (test3())
   {
     std::cerr << "FAILED: test3" << std::endl;
+    failed = 1;
+  }
+  if (test4())
+  {
+    std::cerr << "FAILED: test4" << std::endl;
     failed = 1;
   }
 

@@ -37,6 +37,7 @@
 #include <list>
 #include <map>
 #include <sstream>
+#include <atomic>
 #include <vector>
 #include <memory>
 #include <utility>
@@ -92,6 +93,9 @@ public:
   // maxlength should be the default value, except during testing.
   bool Read(u64 offset, void *buffer, size_t length,
 	    LengthType maxlength = MAX_LENGTH);
+
+  // Whether a read has failed since Open last opened the file
+  bool ReadFailed(void) const {return readfailed.load(std::memory_order_relaxed);}
 
   // Close the file, false when the system reports that closing it failed
   bool Close(void);
@@ -153,7 +157,7 @@ protected:
   class Failure
   {
   public:
-    Failure(const DiskFile &file, const ErrorCode code, std::string name)
+    Failure(DiskFile &file, const ErrorCode code, std::string name)
       : file(file), code(code), name(std::move(name)), message() {}
 
     ~Failure(void);
@@ -162,7 +166,7 @@ protected:
     Failure &operator<<(const T &value) {message << value; return *this;}
 
   private:
-    const DiskFile &file;
+    DiskFile &file;
     const ErrorCode code;
     const std::string name;
     std::ostringstream message;
@@ -183,6 +187,8 @@ protected:
 
   // Does the file exist
   bool   exists;
+
+  std::atomic<bool> readfailed{false};
 
   // Rename the file into a directory which already exists
   bool MoveTo(std::string filename, std::string &reason);

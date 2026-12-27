@@ -210,6 +210,17 @@ public:
   void OnProgress(par2::Phase, par2::u32) override { if (verifier) verifier->Cancel(); }
 };
 
+// Empties a file while it is being read
+class Emptier : public par2::Par2Observer
+{
+public:
+  std::string filename;
+  void OnProgress(par2::Phase, par2::u32) override
+  {
+    std::ofstream(filename.c_str(), std::ofstream::out | std::ofstream::binary | std::ofstream::trunc);
+  }
+};
+
 // Stops a repair once it is reading back what it wrote
 class LateCanceller : public par2::Par2Observer
 {
@@ -1130,6 +1141,42 @@ int main()
     par2::Par2SetInfo info;
     Check(verifier.GetSetInfo(&info), "which leaves a set it can describe");
     Check(info.recoveryblockcount == 8, "with every recovery block the volume holds");
+
+    // Nor is a volume left half read when a read of it fails. Windows does not
+    // let a file be emptied while it is open.
+#ifndef _WIN32
+    std::ostringstream whole;
+    whole << std::ifstream(vol, std::ifstream::in | std::ifstream::binary).rdbuf();
+
+    for (const par2::u32 threads : {1, 4})
+    {
+      Emptier emptier;
+      emptier.filename = vol;
+      par2::Par2Verifier failing("cutdir/");
+      failing.SetThreadCounts(threads, 1);
+      failing.SetObserver(&emptier);
+
+      const par2::Result result = failing.AddPar2File(parfile);
+      Check(!failing.GetSetInfo(&info) || info.recoveryblockcount < 8,
+            "A volume which cannot be read to its end is missing recovery blocks");
+
+      std::ofstream(vol, std::ofstream::out | std::ofstream::binary) << whole.str();
+      Check(result == failing.AddPar2File(parfile),
+            "naming the set again while it still cannot be says the same");
+
+      std::ofstream(vol, std::ofstream::out | std::ofstream::binary) << whole.str();
+      failing.SetObserver(0);
+
+      Check(par2::eSuccess == failing.AddPar2File(parfile) && failing.GetSetInfo(&info)
+            && info.recoveryblockcount == 8,
+            "which naming the set again finds once it can be read");
+
+      failing.SetObserver(&emptier);
+      failing.AddPar2File(parfile);
+      Check(std::ifstream(vol).peek() != std::ifstream::traits_type::eof(),
+            "after which naming it reads nothing more");
+    }
+#endif
 
     std::remove(data);
     std::remove(vol);

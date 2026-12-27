@@ -70,6 +70,7 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , recoverypacketmap()
 , diskFileMap()
 , packetfiles()
+, cutpar2files()
 , emptypar2files()
 , sourcefilemap()
 , sourcefiles()
@@ -1036,22 +1037,13 @@ void Par2Repairer::LoadPacketsFromFiles(const std::vector<std::string> &filename
 }
 
 // Whether a PAR2 file has already been read, unless reread asks for it again
-// or a cancel cut the reading of it short
+// or it was not read to its end
 bool Par2Repairer::PacketFileAlreadyLoaded(const std::string &filename, bool reread)
 {
-  if (reread)
+  if (reread || cutpar2files.count(filename) != 0)
     return false;
 
-  DiskFile *known = diskFileMap.Find(filename);
-
-  if (0 == known)
-  {
-    // Nor one which was read to its end and held nothing new
-    return emptypar2files.count(filename) != 0;
-  }
-
-  std::map<const DiskFile*, bool>::const_iterator pf = packetfiles.find(known);
-  return pf == packetfiles.end() || pf->second;
+  return diskFileMap.Find(filename) != 0 || emptypar2files.count(filename) != 0;
 }
 
 // Open a PAR2 file to be read
@@ -1160,7 +1152,7 @@ void Par2Repairer::AddPacketFile(PacketFile &file)
       (void)success;
     }
 
-    packetfiles[file.diskfile] = file.found.ending == PacketsRead::atend;
+    packetfiles.insert(file.diskfile);
   }
   else if (file.created)
   {
@@ -1170,8 +1162,13 @@ void Par2Repairer::AddPacketFile(PacketFile &file)
   }
   else
   {
-    packetfiles[file.diskfile] = file.found.ending == PacketsRead::atend;
+    packetfiles.insert(file.diskfile);
   }
+
+  if (file.found.ending == PacketsRead::atend)
+    cutpar2files.erase(file.filename);
+  else
+    cutpar2files.insert(file.filename);
 
   if (observer)
   {

@@ -126,9 +126,11 @@ public:
                          [](const Par2RepairerSourceFile *sf) { return sf != 0 && sf->GetVerificationPacket() != 0; });
   }
 
-  // setchanged reports whether the set the packets describe is now a
-  // different shape, which is what makes an earlier scan of the data useless
-  Result Add(const std::string &parfilename, const bool volumes, const u32 _nthreads,
+  // again says that the name has been added before, when finding nothing new
+  // is no failure. setchanged reports whether the set the packets describe is
+  // now a different shape, which is what makes an earlier scan of the data
+  // useless.
+  Result Add(const std::string &parfilename, const bool volumes, const bool again, const u32 _nthreads,
              const u32 _filethreads, const size_t memorylimit, bool *setchanged)
   {
     ClearLastError();
@@ -162,14 +164,14 @@ public:
       return eLogicError;
     }
 
-    if (!stopped && packetsloaded == before && !DiskFile::FileExists(parfilename))
+    if (!stopped && !again && packetsloaded == before && !DiskFile::FileExists(parfilename))
     {
       errorlog.Record(ecPar2FileMissing, "There is no such PAR2 file", parfilename);
       return eFileIOError;
     }
 
     // Nor is one which is there but could not be opened
-    if (!stopped && packetsloaded == before && !opened)
+    if (!stopped && !again && packetsloaded == before && !opened)
       return eFileIOError;
 
     prepared = PreparePackets();
@@ -182,6 +184,9 @@ public:
 
     return stopped ? eCancelled : prepared;
   }
+
+  // Whether there is a PAR2 file which was not read to its end
+  bool HasCutPar2Files(void) const {return !cutpar2files.empty();}
 
   // What the packets read so far amount to, recorded as Add records it
   Result Prepared(void)
@@ -463,7 +468,7 @@ void Par2Verifier::Restart(void)
 
   for (const auto &par2file : state->par2files)
   {
-    impl->Add(par2file.first, par2file.second, state->nthreads, state->filethreads,
+    impl->Add(par2file.first, par2file.second, false, state->nthreads, state->filethreads,
               state->memorylimit, 0);
   }
 
@@ -649,10 +654,12 @@ try
   const std::string parfilename = DiskFile::GetCanonicalPathname(_parfilename);
 
   // Naming the same file again reads nothing more, unless the volumes beside it
-  // are now wanted too, and says what the packets read so far amount to
+  // are now wanted too or a PAR2 file was not read to its end, and says what the
+  // packets read so far amount to
   const auto known = std::find_if(state->par2files.begin(), state->par2files.end(),
                                   [&](const std::pair<std::string, bool> &par2file) { return par2file.first == parfilename; });
-  if (known != state->par2files.end() && (known->second || !volumes))
+  const bool again = known != state->par2files.end() && (known->second || !volumes);
+  if (again && !impl->HasCutPar2Files())
   {
     const Result result = impl->Prepared();
     TakeLastError(result);
@@ -668,7 +675,7 @@ try
   }
 
   bool setchanged = false;
-  const Result result = impl->Add(parfilename, volumes, state->nthreads, state->filethreads,
+  const Result result = impl->Add(parfilename, volumes, again, state->nthreads, state->filethreads,
                                   state->memorylimit, &setchanged);
 
   // Restart replays the scans through VerifyFile, which would otherwise leave

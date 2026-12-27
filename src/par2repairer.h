@@ -400,8 +400,11 @@ protected:
   std::mutex                extraFilesMutex;         // Guards the caller's list of extra files.
   std::mutex                blockClaimMutex;         // Held while a scan chooses and claims a source block.
 
-  // The PAR2 files packets were read from, and whether each was read to its end
-  std::map<const DiskFile*, bool> packetfiles;
+  // The PAR2 files packets were read from
+  std::set<const DiskFile*> packetfiles;
+
+  // The PAR2 files which were not read to their end
+  std::set<std::string> cutpar2files;
 
   // The PAR2 files read to their end which held nothing new
   std::set<std::string> emptypar2files;
