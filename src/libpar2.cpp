@@ -226,8 +226,7 @@ public:
         auto block = sourcefile->SourceBlocks();
         for (u32 i = 0; i < sourcefile->BlockCount(); ++i, ++block)
         {
-          if (block->IsSet())
-            block->ClearLocation();
+          block->ClearLocation();
         }
       }
     }

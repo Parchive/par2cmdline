@@ -193,7 +193,7 @@ void Par2Repairer::DiscardScannedFile(DiskFile *diskfile)
       auto block = sourcefile->SourceBlocks();
       for (u32 i = 0; i < sourcefile->BlockCount(); ++i, ++block)
       {
-        if (block->IsSet() && block->GetDiskFile() == diskfile)
+        if (block->GetDiskFile() == diskfile)
           block->ClearLocation();
       }
     }
@@ -1662,7 +1662,7 @@ try
     if (sourcefile)
     {
       u32 blockcount = sourcefile->BlockCount();
-      if (blockcount > ((u32)~0) - sourceblockcount)
+      if (blockcount > MAX_SOURCE_BLOCKS - sourceblockcount)
       {
         errorlog.Record(ecTooManySourceBlocks, "Too many source blocks in the recovery set");
         LeaveWithoutBlocks();
