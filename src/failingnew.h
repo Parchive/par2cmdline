@@ -38,16 +38,23 @@ static void *Allocate(const std::size_t size)
   return std::malloc(size != 0 ? size : 1);
 }
 
-void *operator new(std::size_t size)
+// Keeps a function from being inlined
+#ifdef __GNUC__
+# define PAR2_NOINLINE __attribute__((noinline))
+#else
+# define PAR2_NOINLINE
+#endif
+
+PAR2_NOINLINE void *operator new(std::size_t size)
 {
   if (void *allocated = Allocate(size))
     return allocated;
   throw std::bad_alloc();
 }
 
-void *operator new(std::size_t size, const std::nothrow_t &) noexcept {return Allocate(size);}
-void operator delete(void *allocated) noexcept {std::free(allocated);}
-void operator delete(void *allocated, std::size_t) noexcept {std::free(allocated);}
-void operator delete(void *allocated, const std::nothrow_t &) noexcept {std::free(allocated);}
+PAR2_NOINLINE void *operator new(std::size_t size, const std::nothrow_t &) noexcept {return Allocate(size);}
+PAR2_NOINLINE void operator delete(void *allocated) noexcept {std::free(allocated);}
+PAR2_NOINLINE void operator delete(void *allocated, std::size_t) noexcept {std::free(allocated);}
+PAR2_NOINLINE void operator delete(void *allocated, const std::nothrow_t &) noexcept {std::free(allocated);}
 
 #endif // __FAILINGNEW_H__
