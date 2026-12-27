@@ -65,6 +65,7 @@ Par2SetCreator::Par2SetCreator(Backends backends)
 , criticalpacketentries()
 , rs()
 
+, matrixcomputed(false)
 , deferhashcomputation(false)
 {
 }
@@ -330,13 +331,6 @@ Result Par2SetCreator::ComputeRecoveryData(void)
   if (!AllocateBuffers())
     return eMemoryError;
 
-  // Compute the Reed Solomon matrix
-  if (!ComputeRSMatrix())
-  {
-    errorlog.RecordIfNone(ecProcessorFailed, "Could not compute the Reed Solomon matrix");
-    return eLogicError;
-  }
-
   // Set the total amount of data to be processed.
   ProgressMeter<u64> progress(blocksize * sourceblockcount, phProcessing, observer);
 
@@ -524,6 +518,10 @@ bool Par2SetCreator::OpenSourceFiles(void)
 
   ProgressMeter<u64> progress(mttotalsize, phHashing, observer);
 
+  // Whether a block of each file hashed at once fits the memory limit
+  const u64 filesatonce = std::max<u64>(1, std::min<u64>(GetFileThreads(), extrafiles.size()));
+  const bool wholeblocks = blocksize <= memorylimit / filesatonce;
+
   foreach_parallel(extrafiles, GetFileThreads(), [&](const std::string &extrafile)
   {
     if (openfailed || IsCancelled())
@@ -544,7 +542,7 @@ bool Par2SetCreator::OpenSourceFiles(void)
       observer->OnFile(progress.GetPhase(), reported);
 
     // Open the source file and compute its Hashes and CRCs.
-    if (!sourcefile->Open(extrafile, blocksize, deferhashcomputation, basepath, progress, backends, &cancelled, &errorlog))
+    if (!sourcefile->Open(extrafile, blocksize, deferhashcomputation, wholeblocks, basepath, progress, backends, &cancelled, &errorlog))
     {
       Par2FileResult result;
       result.filename = reported;
@@ -983,9 +981,12 @@ bool Par2SetCreator::AllocateBuffers(void)
   return true;
 }
 
-// Compute the Reed Solomon matrix
+// Compute the Reed Solomon matrix, unless it has been already
 bool Par2SetCreator::ComputeRSMatrix(void)
 {
+  if (matrixcomputed)
+    return true;
+
   // Set the number of input blocks
   if (!rs.SetInput(sourceblockcount))
     return false;
@@ -1000,6 +1001,7 @@ bool Par2SetCreator::ComputeRSMatrix(void)
   if (!rs.Compute(observer, verbosity))
     return false;
 
+  matrixcomputed = true;
   return true;
 }
 
@@ -1016,6 +1018,12 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     exponents[recoveryblock] = (u16)(firstrecoveryblock + recoveryblock);
 
   const bool ownfactors = processor->OfferRecoveryExponents((u32)sourceblocks.size(), exponents.data(), recoveryblockcount);
+
+  if (!ownfactors && !ComputeRSMatrix())
+  {
+    errorlog.RecordIfNone(ecProcessorFailed, "Could not compute the Reed Solomon matrix");
+    return false;
+  }
 
   // The matrix column for one input block, unused when the processor has its
   // own. There is one for each transfer buffer, so that a column lasts as long

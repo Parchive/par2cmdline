@@ -424,7 +424,8 @@ public:
   // A Create runs phHashing, then phConstructing and phProcessing, and only
   // phHashing when it was asked for no recovery blocks at all. When the memory
   // allows the files to be hashed during phProcessing, as it usually does,
-  // phHashing reports nothing.
+  // phHashing reports nothing. A processor which works out its own coefficients
+  // leaves out phConstructing here too.
   virtual void OnProgress(Phase phase, u32 permille) {}
 
   // This file has been checked, and result says what it held. A PAR2 file has
