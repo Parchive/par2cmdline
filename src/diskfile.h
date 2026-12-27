@@ -57,6 +57,9 @@ public:
   explicit DiskFile(ErrorLog *errorlog = 0);
   ~DiskFile(void);
 
+  DiskFile(const DiskFile &) = delete;
+  DiskFile& operator=(const DiskFile &) = delete;
+
   // Ensures the specified path's parent directory exists
   bool CreateParentDirectory(std::string pathname);
 
@@ -165,9 +168,6 @@ protected:
     std::ostringstream message;
   };
 
-  // NOTE: These are pointers so that the operator= works correctly.
-  // The references used elsewhere cannot be reassigned.
-  // (Operator= is needed when vectors are resized.)
   ErrorLog *errorlog; // where failures are recorded, or 0 for none
 
   std::string filename;

@@ -21,6 +21,8 @@
 #ifndef __PAR2CREATOR_H__
 #define __PAR2CREATOR_H__
 
+#include <deque>
+
 namespace par2
 {
 
@@ -210,7 +212,7 @@ protected:
 
   std::vector<DataBlock>          sourceblocks;     // Array with one entry for every source block.
 
-  std::vector<DiskFile>           recoveryfiles;    // Array with one entry for every recovery file.
+  std::deque<DiskFile>            recoveryfiles;    // Array with one entry for every recovery file.
   std::vector<RecoveryPacket>     recoverypackets;  // Array with one entry for every recovery packet.
 
   std::list<CriticalPacket*>      criticalpackets;  // A list of all of the critical packets.
