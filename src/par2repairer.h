@@ -215,7 +215,8 @@ protected:
   bool CreateSourceFileList(void);
 
   // Determine the total number of DataBlocks for the recoverable source files
-  // The allocate the DataBlocks and assign them to each source file
+  // The allocate the DataBlocks and assign them to each source file. The files
+  // which are not recoverable have DataBlocks of their own.
   bool AllocateSourceBlocks(void);
 
   // Create a verification hash table for all files for which we have not
@@ -428,6 +429,8 @@ protected:
   bool                      blocksallocated;         // Whether or not the DataBlocks have been allocated
   std::vector<DataBlock>    sourceblocks;            // The DataBlocks that will be read from disk
   std::vector<DataBlock>    targetblocks;            // The DataBlocks that will be written to disk
+  std::vector<DataBlock>    othersourceblocks;       // The DataBlocks of the files which are not recoverable
+  std::vector<DataBlock>    othertargetblocks;
 
   u32                       windowtable[256];        // Table for sliding CRCs
 

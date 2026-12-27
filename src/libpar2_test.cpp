@@ -2847,18 +2847,21 @@ static std::string MD5Text(const std::string &data) {
 }
 
 // Write a set with no recovery blocks which has block hashes for only the first
-// few files. Other creators write none for empty files, which Create leaves out.
-static void WriteSet(const std::string &filename, const std::vector<std::string> &files, size_t hashed) {
+// few files, and in which the last few are not recoverable. Other creators write
+// none for empty files, which Create leaves out.
+static void WriteSet(const std::string &filename, const std::vector<std::string> &files, size_t hashed,
+                     size_t others = 0) {
   const size_t blocksize = 4096;
+  const size_t recoverable = files.size() - others;
   std::vector<std::string> packets;
-  std::set<std::string> ids;   // Backwards, as they are sorted from the last byte
+  std::set<std::string> ids, otherids;   // Backwards, as they are sorted from the last byte
 
   for (size_t i = 0; i < files.size(); ++i) {
     const std::vector<char> read = ReadFile(files[i]);
     const std::string data(read.begin(), read.end());
     const std::string about = MD5Text(data.substr(0, 16384)) + LittleEndian(data.size(), 8) + files[i];
     const std::string id = MD5Text(about);
-    ids.insert(std::string(id.rbegin(), id.rend()));
+    (i < recoverable ? ids : otherids).insert(std::string(id.rbegin(), id.rend()));
     packets.push_back(std::string("PAR 2.0\0FileDesc", 16) + id + MD5Text(data) + about
                       + std::string((4 - files[i].size() % 4) % 4, 0));
 
@@ -2872,8 +2875,10 @@ static void WriteSet(const std::string &filename, const std::vector<std::string>
       packets.push_back(hashes);
   }
 
-  std::string mainbody = LittleEndian(blocksize, 8) + LittleEndian(files.size(), 4);
+  std::string mainbody = LittleEndian(blocksize, 8) + LittleEndian(recoverable, 4);
   for (const std::string &id : ids)
+    mainbody.append(id.rbegin(), id.rend());
+  for (const std::string &id : otherids)
     mainbody.append(id.rbegin(), id.rend());
   packets.push_back(std::string("PAR 2.0\0Main\0\0\0\0", 16) + mainbody);
 
@@ -3026,6 +3031,75 @@ int test34() {
   return failed;
 }
 
+// A file which is not recoverable is verified as the others are
+int test35() {
+  const std::string name = "libpar2_test35";
+  const std::vector<std::string> files = {name + ".data", name + ".other"};
+  const std::string copy = name + ".copy";
+  const std::string other = TestData(6 * 4096 - 10, 37);
+
+  struct Case {
+    const char *what;
+    std::string extra;   // What follows the data of the recoverable file
+    std::string other;   // What the other file holds, which is missing when empty
+    bool        copied;  // Whether there is a copy of the other file
+    Result      verified;
+    Result      repaired;
+  };
+  const Case cases[] = {
+    {"both files intact", "", other, false, eSuccess, eSuccess},
+  };
+
+  int failed = 0;
+  for (const std::string &data : {TestData(5 * 4096, 31), std::string()}) {
+    for (size_t hashed : {1, 2}) {
+      WriteTestFile(files[0], data);
+      WriteTestFile(files[1], other);
+      WriteSet(name + ".par2", files, hashed, 1);
+
+      for (const Case &testcase : cases) {
+        for (u32 threads : {1, 4}) {
+          WriteTestFile(files[0], data + testcase.extra);
+          WriteTestFile(files[1], testcase.other);
+          if (testcase.other.empty())
+            remove(files[1].c_str());
+          if (testcase.copied)
+            WriteTestFile(copy, other);
+
+          Par2Verifier verifier("");
+          verifier.SetThreadCounts(threads, threads);
+          verifier.AddPar2File(name + ".par2");
+          const Result verified = verifier.Verify({copy});
+          const Result scanned = verifier.VerifyFile(files[1]);
+          Par2VerifyResult found;
+          verifier.GetVerifyResult(&found);
+          const Result repaired = verifier.Repair();
+
+          const std::vector<char> first = ReadFile(files[0]);
+          const std::vector<char> second = ReadFile(files[1]);
+          if (verified != testcase.verified || scanned != verified || repaired != testcase.repaired
+              || found.availableblockcount != data.size() / 4096 || found.missingblockcount != 0
+              || std::string(first.begin(), first.end()) != data
+              || std::string(second.begin(), second.end()) != (repaired == eSuccess ? other : testcase.other)) {
+            std::cerr << "a set with " << testcase.what << " returned " << verified << ", " << scanned << " and "
+                      << repaired << " with " << threads << " threads, " << hashed << " files hashed and "
+                      << found.availableblockcount << " blocks found of " << data.size() << " bytes" << std::endl;
+            failed = 1;
+          }
+
+          for (const std::string &file : {files[0] + ".1", files[1] + ".1", copy})
+            remove(file.c_str());
+        }
+      }
+    }
+  }
+
+  for (const std::string &file : {files[0], files[1], name + ".par2"})
+    remove(file.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3168,6 +3242,11 @@ int main() {
     std::cerr << "FAILED: test34" << std::endl;
     return 1;
   }
+  if (test35()) {
+    std::cerr << "FAILED: test35" << std::endl;
+    return 1;
+  }
+
   std::cout << "SUCCESS: libpar2_test complete." << std::endl;
 
   return 0;

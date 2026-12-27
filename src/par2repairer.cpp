@@ -80,6 +80,8 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , par2list()
 , sourceblocks()
 , targetblocks()
+, othersourceblocks()
+, othertargetblocks()
 , scanningprepared(false)
 , blockverifiable(false)
 , verificationhashtable()
@@ -601,9 +603,10 @@ bool Par2Repairer::GetFoundBlocks(const std::string &filename,
 
   // A file with no block where it belongs says nothing, unless no block of
   // the set was found in it at all
+  auto infile = [targetfile](const DataBlock &block) { return block.GetDiskFile() == targetfile; };
   if (std::find(blocks->begin(), blocks->end(), true) == blocks->end()
-      && std::any_of(sourceblocks.begin(), sourceblocks.end(),
-                     [targetfile](const DataBlock &block) { return block.GetDiskFile() == targetfile; }))
+      && (std::any_of(sourceblocks.begin(), sourceblocks.end(), infile)
+          || std::any_of(othersourceblocks.begin(), othersourceblocks.end(), infile)))
   {
     blocks->clear();
     return false;
@@ -1693,6 +1696,34 @@ bool Par2Repairer::AllocateSourceBlocks(void)
     totaldatasize = totalsize;
   }
 
+  // The files which are not recoverable have blocks of their own, where there
+  // is a verification packet to find them by, which no recovery block covers
+  auto otherblocks = [](const Par2RepairerSourceFile *sourcefile)
+  {
+    return sourcefile->GetVerificationPacket() != 0 ? sourcefile->BlockCount() : 0;
+  };
+
+  size_t otherblockcount = 0;
+  for (size_t other = mainpacket->RecoverableFileCount(); other < sourcefiles.size(); ++other)
+    otherblockcount += sourcefiles[other] ? otherblocks(sourcefiles[other]) : 0;
+
+  othersourceblocks.resize(otherblockcount);
+  othertargetblocks.resize(otherblockcount);
+  blocksallocated = blocksallocated || otherblockcount > 0;
+
+  size_t firstblock = 0;
+  for (size_t other = mainpacket->RecoverableFileCount(); other < sourcefiles.size(); ++other)
+  {
+    Par2RepairerSourceFile *sourcefile = sourcefiles[other];
+    if (0 == sourcefile)
+      continue;
+
+    const u32 blockcount = otherblocks(sourcefile);
+    sourcefile->SetBlocks((u32)firstblock, blockcount, othersourceblocks.begin() + firstblock,
+                          othertargetblocks.begin() + firstblock, blocksize);
+    firstblock += blockcount;
+  }
+
   return true;
 }
 
@@ -2188,7 +2219,7 @@ bool Par2Repairer::ClaimWholeFile(DiskFile *diskfile, const MD5Hash &hashfull, c
 
     std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
 
-    while (offset < filesize)
+    for (u32 blocknumber=0; blocknumber<sourcefile->BlockCount(); ++blocknumber)
     {
       DataBlock &datablock = *sb;
 
@@ -2974,6 +3005,9 @@ void Par2Repairer::UpdateVerificationResults(void)
   {
     Par2RepairerSourceFile *sourcefile = *sf;
 
+    // Only the blocks of a recoverable file are data blocks of the set
+    const bool recoverable = filenumber < mainpacket->RecoverableFileCount();
+
     if (sourcefile)
     {
       // Was a perfect match for the file found
@@ -2992,11 +3026,13 @@ void Par2Repairer::UpdateVerificationResults(void)
             sourcefile->GetCompleteFile()->FileName();
         }
 
-        availableblockcount += sourcefile->BlockCount();
+        if (recoverable)
+          availableblockcount += sourcefile->BlockCount();
       }
       else
       {
-        availableblockcount += sourcefile->BlocksFound();
+        if (recoverable)
+          availableblockcount += sourcefile->BlocksFound();
 
         // Does the target file exist
         if (sourcefile->GetTargetExists())
