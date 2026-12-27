@@ -1341,7 +1341,7 @@ bool Par2Repairer::PacketReader::Find(u64 &offset, PACKET_HEADER &header) const
     // Check the packet length
     if (sizeof(PACKET_HEADER) > header.length || // packet length is too small
         0 != (header.length & 3) ||              // packet length is not a multiple of 4
-        filesize < offset + header.length)       // packet would extend beyond the end of the file
+        filesize - offset < header.length)       // packet would extend beyond the end of the file
     {
       offset++;
       continue;
