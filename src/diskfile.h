@@ -125,6 +125,11 @@ public:
     return ret;
   }
 
+  // Check whether filename is under basepath. On Windows the case can differ
+  // where both lead to the same directory, and filename is given the spelling
+  // basepath has.
+  static bool IsUnderBasePath(const std::string &basepath, std::string &filename);
+
   static bool FileExists(std::string filename);
 
   // Check whether a directory between basepath and filename is a link, which

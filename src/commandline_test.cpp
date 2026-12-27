@@ -2078,6 +2078,42 @@ int test15() {
   return failed;
 }
 
+// On Windows a file is under the basepath whatever the case of either
+int test16() {
+#ifdef _WIN32
+  ::CreateDirectoryW(L"test16_Dir", NULL);
+  std::ofstream("test16_Dir\\input.txt") << "commandline_test test16\n";
+
+  const std::vector<std::vector<const char *>> lines = {
+    {"par2", "create", "-B", "test16_dir", "test16.par2", "test16_Dir\\input.txt", "test16_DIR\\input.txt"},
+    {"par2", "create", "test16_dir\\test16.par2", "test16_Dir\\input.txt"},
+  };
+
+  int failed = 0;
+  for (const auto &argv : lines) {
+    std::ostringstream sout, serr;
+    CommandLine commandline(sout, serr);
+    if (!commandline.Parse((int)argv.size(), argv.data())) {
+      std::cout << "test16 could not parse: " << sout.str() << serr.str() << std::endl;
+      failed = 1;
+      continue;
+    }
+
+    const std::vector<std::string> expected = {commandline.GetBasePath() + "input.txt"};
+    if (commandline.GetExtraFiles() != expected) {
+      std::cout << "test16 did not take the file once, as the basepath spells it: " << sout.str() << std::endl;
+      failed = 1;
+    }
+  }
+
+  remove("test16_Dir\\input.txt");
+  ::RemoveDirectoryW(L"test16_Dir");
+  return failed;
+#else
+  return 0;
+#endif
+}
+
 int main() {
   std::cout << "Tests 1 through 4 were moved to libpar2_test." << std::endl;
 
@@ -2125,6 +2161,10 @@ int main() {
   }
   if (test15()) {
     std::cerr << "FAILED: test15" << std::endl;
+    return 1;
+  }
+  if (test16()) {
+    std::cerr << "FAILED: test16" << std::endl;
     return 1;
   }
 
