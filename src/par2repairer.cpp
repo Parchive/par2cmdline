@@ -2407,14 +2407,37 @@ bool Par2Repairer::MatchDataFile(DiskFile *diskfile, Par2RepairerSourceFile *&so
   MD5Hash hashfull{};  // The MD5 Hash of the whole file
   MD5Hash hash16k{};   // The MD5 Hash of the files 16k of the file
 
+  // Whether the whole file has been hashed, and counted in the progress
+  bool hashed = false;
+
+  // A file which has no verification packet is compared with the whole of the
+  // file the set names here before it is searched for blocks of the others
+  if (sourcefile != 0 && 0 == sourcefile->GetVerificationPacket() &&
+      diskfile->FileSize() == sourcefile->GetDescriptionPacket()->FileSize())
+  {
+    if (!HashWholeFile(diskfile, progress, hashfull, hash16k))
+      return false;
+
+    hashed = true;
+
+    if (ClaimWholeFile(diskfile, hashfull, hash16k, sourcefile))
+    {
+      result.scanned = blockverifiable;
+      result.complete = true;
+      return true;
+    }
+  }
+
   // Are there any files that can be verified at the block level
   if (blockverifiable)
   {
     // Scan the file at the block level.
 
+    ProgressMeter<u64> uncounted(0, progress.GetPhase());
+
     if (!ScanDataFile(diskfile,   // [in]      The file to scan
                       basepath,
-                      progress,
+                      hashed ? uncounted : progress,
                       renameonly, // [in]      Only look for perfect matches
                       sourcefile, // [in/out]  Modified in the match is for another source file
                       matchtype,  // [out]
@@ -2423,127 +2446,108 @@ bool Par2Repairer::MatchDataFile(DiskFile *diskfile, Par2RepairerSourceFile *&so
                       result))    // [out]
       return false;
 
-    switch (matchtype)
+    if (matchtype == eFullMatch)
     {
-      case eNoMatch:
-        // No data was found at all.
+      // We found a perfect match.
+      sourcefile->SetCompleteFile(diskfile);
 
-        // Continue to next test.
-        break;
-      case ePartialMatch:
-        {
-          // We found some data.
-
-          // Return them.
-          return true;
-        }
-        break;
-      case eFullMatch:
-        {
-          // We found a perfect match.
-
-          sourcefile->SetCompleteFile(diskfile);
-
-          // Return the match
-          return true;
-        }
-        break;
+      return true;
     }
   }
 
-  // We did not find a match for any blocks of data within the file, but if
-  // there are any files for which we did not have a verification packet
-  // we can try a simple match of the hash for the whole file.
+  // We did not find a perfect match for the blocks of any file, but if there
+  // are any files for which we did not have a verification packet we can try a
+  // simple match of the hash for the whole file.
 
   // Are there any files that cannot be verified at the block level
   if (!unverifiablesourcefiles.empty())
   {
     // Would we have already computed the file hashes
-    if (!blockverifiable)
-    {
-      u64 filesize = diskfile->FileSize();
-
-      size_t buffersize = 1024*1024;
-      if (buffersize > std::min(blocksize, filesize))
-        buffersize = (size_t)std::min(blocksize, filesize);
-
-      char *buffer = new char[buffersize];
-
-      u64 offset = 0;
-
-      FileHasher filehasher(backends);
-
-      while (offset < filesize)
-      {
-        size_t want = (size_t)std::min((u64)buffersize, filesize-offset);
-
-        if (!diskfile->Read(offset, buffer, want))
-        {
-          delete [] buffer;
-          return false;
-        }
-
-        filehasher.Update(offset, buffer, want);
-
-        offset += want;
-      }
-
-      delete [] buffer;
-
-      filehasher.GetHashes(filesize, hashfull, hash16k);
-    }
-
-    // Remember which file we wanted to match
-    Par2RepairerSourceFile *originalsourcefile = sourcefile;
-
-    std::list<Par2RepairerSourceFile*>::iterator sf = unverifiablesourcefiles.begin();
+    if (!blockverifiable && !hashed && !HashWholeFile(diskfile, progress, hashfull, hash16k))
+      return false;
 
     // Compare the hash values of each source file for a match
-    while (sf != unverifiablesourcefiles.end())
+    for (Par2RepairerSourceFile *unverifiable : unverifiablesourcefiles)
     {
-      sourcefile = *sf;
-
-      // Does the file match
-      if (sourcefile->GetCompleteFile() == 0 &&
-          diskfile->FileSize() == sourcefile->GetDescriptionPacket()->FileSize() &&
-          hash16k == sourcefile->GetDescriptionPacket()->Hash16k() &&
-          hashfull == sourcefile->GetDescriptionPacket()->HashFull())
+      if (ClaimWholeFile(diskfile, hashfull, hash16k, unverifiable))
       {
+        sourcefile = unverifiable;
         result.complete = true;
-
-        // Record that we have a perfect match for this source file
-        sourcefile->SetCompleteFile(diskfile);
-
-        if (blocksallocated)
-        {
-          // Allocate all of the DataBlocks for the source file to the DiskFile
-
-          u64 offset = 0;
-          u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
-
-          std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
-
-          while (offset < filesize)
-          {
-            DataBlock &datablock = *sb;
-
-            datablock.SetLocation(diskfile, offset);
-            datablock.SetLength(std::min(blocksize, filesize-offset));
-
-            offset += blocksize;
-            ++sb;
-          }
-        }
-
-        // Return the match
-        return true;
+        result.severalfiles = false;
+        break;
       }
-
-      ++sf;
     }
+  }
 
-    // None of them matched
-    sourcefile = originalsourcefile;
+  return true;
+}
+
+// Compute the hashes of a file which is not being searched for blocks
+bool Par2Repairer::HashWholeFile(DiskFile *diskfile, ProgressMeter<u64> &progress, MD5Hash &hashfull, MD5Hash &hash16k)
+{
+  const u64 filesize = diskfile->FileSize();
+  const size_t buffersize = (size_t)std::min((u64)1024*1024, std::min(blocksize, filesize));
+  const std::unique_ptr<char[]> buffer(new char[buffersize]);
+
+  FileHasher filehasher(backends);
+
+  for (u64 offset = 0; offset < filesize; )
+  {
+    if (IsCancelled())
+      return false;
+
+    const size_t want = (size_t)std::min((u64)buffersize, filesize-offset);
+
+    if (!diskfile->Read(offset, buffer.get(), want))
+      return false;
+
+    filehasher.Update(offset, buffer.get(), want);
+    progress.Add(want);
+
+    offset += want;
+  }
+
+  filehasher.GetHashes(filesize, hashfull, hash16k);
+
+  return true;
+}
+
+// Record a file as the complete version of a source file which has none yet, if
+// its hashes match
+bool Par2Repairer::ClaimWholeFile(DiskFile *diskfile, const MD5Hash &hashfull, const MD5Hash &hash16k, Par2RepairerSourceFile *sourcefile)
+{
+  const u64 filesize = sourcefile->GetDescriptionPacket()->FileSize();
+
+  if (diskfile->FileSize() != filesize ||
+      hash16k != sourcefile->GetDescriptionPacket()->Hash16k() ||
+      hashfull != sourcefile->GetDescriptionPacket()->HashFull())
+    return false;
+
+  std::lock_guard<std::mutex> claim(blockClaimMutex);
+
+  if (sourcefile->GetCompleteFile() != 0)
+    return false;
+
+  sourcefile->SetCompleteFile(diskfile);
+
+  if (blocksallocated)
+  {
+    // Allocate all of the DataBlocks for the source file to the DiskFile
+
+    u64 offset = 0;
+
+    std::vector<DataBlock>::iterator sb = sourcefile->SourceBlocks();
+
+    while (offset < filesize)
+    {
+      DataBlock &datablock = *sb;
+
+      datablock.SetLocation(diskfile, offset);
+      datablock.SetLength(std::min(blocksize, filesize-offset));
+
+      offset += blocksize;
+      ++sb;
+    }
   }
 
   return true;
