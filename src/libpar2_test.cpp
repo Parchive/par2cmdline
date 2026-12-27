@@ -3139,6 +3139,49 @@ int test36() {
   return failed;
 }
 
+// A block found at the end of a file cut short in its zeros is forgotten when
+// the file is scanned again
+int test37() {
+  const std::string name = "libpar2_test37";
+  const std::string file = name + ".data";
+  std::string data = TestData(4 * 4096, 31);
+  data.replace(4096 + 2000, 2096, 2096, 0);
+  WriteTestFile(file, data);
+  WriteSet(name + ".par2", {file}, 1);
+
+  std::string damaged = data;
+  damaged[4096 + 100] ^= 1;
+  damaged[2 * 4096 + 100] ^= 1;
+
+  int failed = 0;
+  for (bool whole : {false, true}) {
+    Par2Verifier verifier("");
+    verifier.SetThreadCounts(1, 1);
+    verifier.AddPar2File(name + ".par2");
+
+    WriteTestFile(file, data.substr(0, 4096 + 3000));
+    verifier.VerifyFile(file);
+
+    WriteTestFile(file, damaged);
+    if (whole)
+      verifier.Verify();
+    else
+      verifier.VerifyFile(file);
+
+    Par2VerifyResult found;
+    verifier.GetVerifyResult(&found);
+    if (found.availableblockcount != 2) {
+      std::cerr << "scanning a file with 2 intact blocks again found " << found.availableblockcount << std::endl;
+      failed = 1;
+    }
+  }
+
+  remove(file.c_str());
+  remove((name + ".par2").c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3287,6 +3330,10 @@ int main() {
   }
   if (test36()) {
     std::cerr << "FAILED: test36" << std::endl;
+    return 1;
+  }
+  if (test37()) {
+    std::cerr << "FAILED: test37" << std::endl;
     return 1;
   }
 

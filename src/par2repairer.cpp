@@ -193,7 +193,7 @@ void Par2Repairer::DiscardScannedFile(DiskFile *diskfile)
       auto block = sourcefile->SourceBlocks();
       for (u32 i = 0; i < sourcefile->BlockCount(); ++i, ++block)
       {
-        if (block->IsSet() && block->GetDiskFile() == diskfile)
+        if (block->GetDiskFile() == diskfile)
           block->ClearLocation();
       }
     }
