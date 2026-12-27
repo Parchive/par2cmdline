@@ -347,12 +347,12 @@ inline u8 *AllocateBytes(const size_t count)
   return new (std::nothrow) u8[count];
 }
 
-// Throw what a submission to a processor failed with, when it has finished and
-// did fail
+// Throw what a submission to a processor failed with, unless it has yet to
+// finish. A deferred future is run to find out.
 template<typename Future>
 void ThrowIfFailed(Future &processed)
 {
-  if (processed.valid() && processed.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+  if (processed.valid() && processed.wait_for(std::chrono::seconds(0)) != std::future_status::timeout)
     processed.get();
 }
 

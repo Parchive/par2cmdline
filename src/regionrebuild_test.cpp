@@ -48,6 +48,7 @@ struct Hooks
   u32                submissions = 0;   // How many submissions have been made
   u32                failing = 0;       // The submission whose future holds an exception
   u32                unfinished = 0;    // The first submission whose future is never ready
+  bool               deferred = false;  // Whether the futures do nothing until they are waited for
   u32                chunks = 0;        // How many chunks have ended
   u32                cancelafter = 0;   // Cancel at the end of this chunk
   std::atomic<bool>  cancelled{false};
@@ -69,6 +70,23 @@ public:
   void WaitForAdd(void) override {inner.WaitForAdd();}
   std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
   {
+    std::future<void> processed = Submit(data, length, inputindex, factors);
+    if (!hooks.deferred)
+      return processed;
+
+    return std::async(std::launch::deferred, [processed = std::move(processed)]() mutable {processed.get();});
+  }
+  void EndInput(void) override
+  {
+    inner.EndInput();
+    if (++hooks.chunks == hooks.cancelafter)
+      hooks.cancelled = true;
+  }
+  bool GetOutput(u32 index, void *out) override {return hooks.outputs && inner.GetOutput(index, out);}
+
+private:
+  std::future<void> Submit(const void *data, size_t length, u32 inputindex, const u16 *factors)
+  {
     std::future<void> processed = inner.AddInput(data, length, inputindex, factors);
     hooks.submissions++;
 
@@ -85,15 +103,7 @@ public:
     }
     return processed;
   }
-  void EndInput(void) override
-  {
-    inner.EndInput();
-    if (++hooks.chunks == hooks.cancelafter)
-      hooks.cancelled = true;
-  }
-  bool GetOutput(u32 index, void *out) override {return hooks.outputs && inner.GetOutput(index, out);}
 
-private:
   ReedSolomon<Galois16>            rs;
   ReferenceProcessor               inner;
   Hooks                           &hooks;
@@ -810,18 +820,20 @@ int test9() {
 
 
 // A submission which fails stops the rebuild, whichever of its chunk's
-// submissions it is, and one still not finished when the input ends is not
-// waited for
+// submissions it is and whether or not its future says so before it is waited
+// for, and one still not finished when the input ends is not waited for
 int test10() {
   const u32 submissions = 2 * 4;
 
-  for (u32 failing = 1; failing <= submissions; ++failing)
+  for (u32 run = 0; run < 2 * submissions; ++run)
   {
+    const u32 failing = 1 + run % submissions;
     BlockSet set("regionrebuild_test10");
     RegionRebuildOutcome outcome;
 
     set.memorylimit = BLOCKSIZE / 2;
     set.hooks.failing = failing;
+    set.hooks.deferred = run >= submissions;
 
     bool thrown = false;
     try
@@ -837,7 +849,8 @@ int test10() {
     if (!thrown || !outcome.writing || !outcome.byteswritten.empty())
     {
       std::cerr << "test10: submission " << failing << " of " << submissions
-                << " failed and the rebuild carried on" << std::endl;
+                << (set.hooks.deferred ? " failed in a deferred future" : " failed")
+                << " and the rebuild carried on" << std::endl;
       return 1;
     }
   }

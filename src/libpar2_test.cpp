@@ -2678,14 +2678,18 @@ int test30() {
   return failed;
 }
 
+// Where a processor throws: from the submission itself, from the future it
+// returns, or from one which does nothing until it is waited for
+enum class Throws {Submission, Future, DeferredFuture};
+
 // A reference processor which throws from one of the submissions made to it, or
 // from the future it returns. Having thrown, it notes whether what the submission
 // before was given is gone by the time it is destroyed.
 class ThrowingProcessor : public Processor
 {
 public:
-  ThrowingProcessor(u32 threads, u32 throwing, bool fromfuture, bool &gone)
-    : rs(), inner(rs, threads), throwing(throwing), fromfuture(fromfuture), gone(gone) {}
+  ThrowingProcessor(u32 threads, u32 throwing, Throws from, bool &gone)
+    : rs(), inner(rs, threads), throwing(throwing), from(from), gone(gone) {}
   ~ThrowingProcessor(void)
   {
     if (thrown && !expected.empty())
@@ -2703,7 +2707,9 @@ public:
   std::future<void> AddInput(const void *_data, size_t length, u32 inputindex, const u16 *_factors) override
   {
     thrown = ++submissions == throwing;
-    if (thrown && fromfuture)
+    if (thrown && from == Throws::DeferredFuture)
+      return std::async(std::launch::deferred, [] {throw std::runtime_error("the submission failed");});
+    if (thrown && from == Throws::Future)
     {
       std::promise<void> failed;
       failed.set_exception(std::make_exception_ptr(std::runtime_error("the submission failed")));
@@ -2725,7 +2731,7 @@ private:
   ReedSolomon<Galois16> rs;
   ReferenceProcessor    inner;
   u32                   throwing;
-  bool                  fromfuture;
+  Throws                from;
   bool                 &gone;
   bool                  thrown = false;
   u32                   submissions = 0;
@@ -2740,13 +2746,13 @@ private:
 // does neither where throwing is 0
 static const u32 WHILEBUILT = 0xffffffff;
 
-static Backends ThrowingBackends(const u32 &throwing, bool fromfuture, bool &gone) {
+static Backends ThrowingBackends(const u32 &throwing, Throws from, bool &gone) {
   Backends backends;
-  backends.processor = [&throwing, fromfuture, &gone](const ProcessorConfig &config) -> std::unique_ptr<Processor>
+  backends.processor = [&throwing, from, &gone](const ProcessorConfig &config) -> std::unique_ptr<Processor>
   {
     if (throwing == WHILEBUILT)
       throw std::runtime_error("the processor was not built");
-    return std::unique_ptr<Processor>(new ThrowingProcessor(config.numthreads, throwing, fromfuture, gone));
+    return std::unique_ptr<Processor>(new ThrowingProcessor(config.numthreads, throwing, from, gone));
   };
   return backends;
 }
@@ -2817,7 +2823,7 @@ int test31() {
       u32 now = throwing;
       bool gone = false;
       Warnings warnings;
-      Par2Verifier verifier("", ThrowingBackends(now, false, gone));
+      Par2Verifier verifier("", ThrowingBackends(now, Throws::Submission, gone));
       verifier.SetObserver(&warnings);
       verifier.SetInPlaceRepair(inplace);
       if ((result = verifier.AddPar2File(name + ".par2")) != eSuccess
@@ -2883,15 +2889,18 @@ int test32() {
   }
 
   int failed = 0;
-  for (u32 run = 0; run <= 2 * submissions && !failed; ++run) {
-    const bool fromfuture = run > submissions;
-    const u32 throwing = fromfuture ? run - submissions : run;
+  for (u32 run = 0; run <= 3 * submissions && !failed; ++run) {
+    const Throws from = run <= submissions ? Throws::Submission
+                        : run <= 2 * submissions ? Throws::Future : Throws::DeferredFuture;
+    const u32 throwing = run == 0 ? 0 : 1 + (run - 1) % submissions;
     const std::string when = throwing == 0 ? "building the processor"
-                             : (fromfuture ? "the future of submission " : "submission ") + std::to_string(throwing);
+                             : (from == Throws::Submission ? "submission " :
+                                from == Throws::Future ? "the future of submission " :
+                                "the deferred future of submission ") + std::to_string(throwing);
 
     u32 now = throwing == 0 ? WHILEBUILT : throwing;
     bool gone = false;
-    Par2Creator creator("", ThrowingBackends(now, fromfuture, gone));
+    Par2Creator creator("", ThrowingBackends(now, from, gone));
     creator.SetSourceFiles({datafile});
     creator.SetBlockSize(blocksize);
     creator.SetRecoveryBlockCount(2);
