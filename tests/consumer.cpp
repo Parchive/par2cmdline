@@ -2355,9 +2355,7 @@ int main()
     Check(par2::eMemoryError == rethrown.Repair(), "a backend which throws bad_alloc is eMemoryError");
     CheckLastError(rethrown, par2::eMemoryError, "a repair whose backend threw");
     Check(thrown.lasterror.code == par2::ecOutOfMemory, "and the observer is told it ran out");
-
-    for (const auto &backup : rethrown.GetBackupFiles())
-      std::remove(backup.c_str());
+    Check(rethrown.GetBackupFiles().empty(), "and the damaged file is put back under its own name");
 
     std::remove(own);
     std::remove(ownpar);

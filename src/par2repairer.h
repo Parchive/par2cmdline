@@ -24,6 +24,8 @@
 #include <atomic>
 #include <set>
 
+#include "regionrebuild.h"
+
 namespace par2
 {
 
@@ -416,7 +418,7 @@ protected:
   bool                      extrafilesskipped;       // Whether the last verify left extra files unsearched
   bool                      anyvouched;              // Whether any blocks were vouched present through SetKnownBlocks
   bool                      inplacerepair;           // Whether a repair will be in place
-  bool                      inplacewritten;          // Whether a repair has started writing into files repaired in place
+  RegionRebuildOutcome      rebuildoutcome;          // How far the rebuild of a repair got
 
   bool                      firstpacket;             // Whether or not a valid packet has been found.
   MD5Hash                   setid;                   // The SetId extracted from the first packet.

@@ -20,6 +20,7 @@
 
 #include "libpar2internal.h"
 #include "foreach_parallel.h"
+#include "failingnew.h"
 
 using namespace par2;
 
@@ -288,6 +289,44 @@ int test9() {
 }
 
 
+// Memory running out while the threads are started leaves a runner with those
+// which were, or no runner, whichever allocation fails
+int test10() {
+  bool failed = true;
+
+  for (int succeed = 0; failed; ++succeed)
+  {
+    std::unique_ptr<ParallelRunner> runner;
+
+    allocationsleft = succeed;
+    try
+    {
+      runner.reset(new ParallelRunner(4));
+    }
+    catch (const std::bad_alloc &)
+    {
+    }
+    failed = allocationsleft < 0;
+    allocationsleft = -1;
+
+    if (!runner)
+      continue;
+
+    std::atomic<int> ran(0);
+    runner->Run(0, 64, [&](size_t) { ran.fetch_add(1); });
+
+    if (ran.load() != 64)
+    {
+      std::cerr << "test10: ran " << ran.load() << " values when allocation " << succeed
+                << " failed, expected 64" << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -323,6 +362,10 @@ int main() {
   }
   if (test9()) {
     std::cerr << "FAILED: test9" << std::endl;
+    return 1;
+  }
+  if (test10()) {
+    std::cerr << "FAILED: test10" << std::endl;
     return 1;
   }
 

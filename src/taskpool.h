@@ -26,7 +26,6 @@
 #include <deque>
 #include <exception>
 #include <mutex>
-#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -82,7 +81,7 @@ public:
       {
         threads.emplace_back(&TaskPool::Serve, this);
       }
-      catch (const std::system_error &)
+      catch (...)
       {
         // The work runs on however many threads could be started, and on the
         // threads waiting for it

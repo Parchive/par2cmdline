@@ -2678,6 +2678,268 @@ int test30() {
   return failed;
 }
 
+// Where a processor throws: from the submission itself, from the future it
+// returns, or from one which does nothing until it is waited for
+enum class Throws {Submission, Future, DeferredFuture};
+
+// A reference processor which throws from one of the submissions made to it, or
+// from the future it returns. Having thrown, it notes whether what the submission
+// before was given is gone by the time it is destroyed.
+class ThrowingProcessor : public Processor
+{
+public:
+  ThrowingProcessor(u32 threads, u32 throwing, Throws from, bool &gone)
+    : rs(), inner(rs, threads), throwing(throwing), from(from), gone(gone) {}
+  ~ThrowingProcessor(void)
+  {
+    if (thrown && !expected.empty())
+      gone = gone || data[0] != firstbyte || !std::equal(expected.begin(), expected.end(), factors);
+  }
+
+  bool Init(size_t maxlength, u32 _outputcount) override
+  {
+    outputcount = _outputcount;
+    return inner.Init(maxlength, outputcount);
+  }
+  void SetChunkLength(size_t length) override {inner.SetChunkLength(length);}
+  void ResetOutput(void) override {inner.ResetOutput();}
+  void WaitForAdd(void) override {inner.WaitForAdd();}
+  std::future<void> AddInput(const void *_data, size_t length, u32 inputindex, const u16 *_factors) override
+  {
+    thrown = ++submissions == throwing;
+    if (thrown && from == Throws::DeferredFuture)
+      return std::async(std::launch::deferred, [] {throw std::runtime_error("the submission failed");});
+    if (thrown && from == Throws::Future)
+    {
+      std::promise<void> failed;
+      failed.set_exception(std::make_exception_ptr(std::runtime_error("the submission failed")));
+      return failed.get_future();
+    }
+    if (thrown)
+      throw std::runtime_error("the submission was refused");
+
+    data = (const u8*)_data;
+    firstbyte = data[0];
+    factors = _factors;
+    expected.assign(factors, factors + outputcount);
+    return inner.AddInput(data, length, inputindex, factors);
+  }
+  void EndInput(void) override {inner.EndInput(); expected.clear();}
+  bool GetOutput(u32 index, void *out) override {return inner.GetOutput(index, out);}
+
+private:
+  ReedSolomon<Galois16> rs;
+  ReferenceProcessor    inner;
+  u32                   throwing;
+  Throws                from;
+  bool                 &gone;
+  bool                  thrown = false;
+  u32                   submissions = 0;
+  u32                   outputcount = 0;
+  const u8             *data = 0;
+  u8                    firstbyte = 0;
+  const u16            *factors = 0;
+  std::vector<u16>      expected;
+};
+
+// Backends whose processor throws while it is built, or from a submission, or
+// does neither where throwing is 0
+static const u32 WHILEBUILT = 0xffffffff;
+
+static Backends ThrowingBackends(const u32 &throwing, Throws from, bool &gone) {
+  Backends backends;
+  backends.processor = [&throwing, from, &gone](const ProcessorConfig &config) -> std::unique_ptr<Processor>
+  {
+    if (throwing == WHILEBUILT)
+      throw std::runtime_error("the processor was not built");
+    return std::unique_ptr<Processor>(new ThrowingProcessor(config.numthreads, throwing, from, gone));
+  };
+  return backends;
+}
+
+static std::vector<char> ReadFile(const std::string &filename) {
+  std::ifstream file(filename, std::ifstream::in | std::ifstream::binary);
+  return std::vector<char>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+// A repair stopped by an exception puts the files back as they were, keeps a
+// file it was repairing in place, saying so once it has been written to, and
+// leaves the handle able to verify and repair again
+int test31() {
+  const std::string name = "libpar2_test31";
+  const std::string damagedfile = name + ".damaged";
+  const std::string missingfile = name + ".missing";
+  const std::vector<std::string> leftovers = {damagedfile, damagedfile + ".1", missingfile, name + ".par2",
+                                              name + ".vol0+2.par2", name + ".vol2+2.par2", name + ".vol4+2.par2"};
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  std::vector<char> original;
+  for (int i = 0; i < 4 * 4096; ++i)
+    original.push_back((char)(i * 31 + i / 256 + i / 4099));
+  std::vector<char> damaged = original;
+  damaged[5000] ^= 1;
+
+  for (const std::string &filename : {damagedfile, missingfile}) {
+    std::ofstream file(filename, std::ofstream::out | std::ofstream::binary);
+    file.write(original.data(), original.size());
+    if (filename == missingfile)
+      file.write("missing", 7);
+  }
+  const std::vector<char> missing = ReadFile(missingfile);
+
+  Par2Creator creator("");
+  creator.SetSourceFiles({damagedfile, missingfile});
+  creator.SetBlockSize(4096);
+  creator.SetRecoveryBlockCount(6);
+  creator.SetRecoveryFileScheme(scUniform);
+  Result result = creator.Create(name);
+
+  class Warnings : public Par2Observer
+  {
+  public:
+    void OnWarning(const Par2Warning &warning) override {incomplete += warning.code == wcInPlaceIncomplete ? 1 : 0;}
+    u32 incomplete = 0;
+  };
+
+  int failed = result == eSuccess ? 0 : 1;
+  if (failed)
+    std::cerr << "creating the set returned " << result << std::endl;
+
+  for (const bool inplace : {false, true}) {
+    for (const u32 throwing : {WHILEBUILT, (u32)1, (u32)3}) {
+      if (failed)
+        break;
+
+      {
+        std::ofstream file(damagedfile, std::ofstream::out | std::ofstream::binary);
+        file.write(damaged.data(), damaged.size());
+      }
+      remove(missingfile.c_str());
+
+      const std::string when = std::string(inplace ? "in place" : "to new files")
+                               + (throwing == WHILEBUILT ? ", before it began" : ", after it began");
+
+      u32 now = throwing;
+      bool gone = false;
+      Warnings warnings;
+      Par2Verifier verifier("", ThrowingBackends(now, Throws::Submission, gone));
+      verifier.SetObserver(&warnings);
+      verifier.SetInPlaceRepair(inplace);
+      if ((result = verifier.AddPar2File(name + ".par2")) != eSuccess
+          || (result = verifier.Verify()) != eRepairPossible
+          || (result = verifier.Repair()) != eLogicError) {
+        std::cerr << "a repair " << when << ", returned " << result << std::endl;
+        failed = 1;
+      } else if (ReadFile(damagedfile) != damaged || std::ifstream(damagedfile + ".1").good()
+                 || !verifier.GetBackupFiles().empty()) {
+        std::cerr << "a repair " << when << ", did not put the damaged file back" << std::endl;
+        failed = 1;
+      } else if (std::ifstream(missingfile).good()) {
+        std::cerr << "a repair " << when << ", left the file it had not finished" << std::endl;
+        failed = 1;
+      } else if (warnings.incomplete != (inplace && throwing != WHILEBUILT ? 1u : 0u)) {
+        std::cerr << "a repair " << when << ", gave " << warnings.incomplete
+                  << " warnings of an incomplete file" << std::endl;
+        failed = 1;
+      } else if (gone) {
+        std::cerr << "a repair " << when << ", freed what its processor was using" << std::endl;
+        failed = 1;
+      }
+
+      now = 0;
+      if (!failed && ((result = verifier.Verify()) != eRepairPossible
+                      || (result = verifier.Repair()) != eSuccess
+                      || ReadFile(damagedfile) != original || ReadFile(missingfile) != missing)) {
+        std::cerr << "a repair " << when << ", could not be done again: " << result << std::endl;
+        failed = 1;
+      }
+
+      remove((damagedfile + ".1").c_str());
+    }
+  }
+
+  for (const std::string &leftover : leftovers)
+    remove(leftover.c_str());
+
+  return failed;
+}
+
+// A create stopped by an exception, whichever submission throws it and whether or
+// not from its future, leaves no file of the set behind, and the handle able to
+// create it again
+int test32() {
+  const std::string name = "libpar2_test32";
+  const std::string datafile = name + ".data";
+  const std::vector<std::string> setfiles = {name + ".par2", name + ".vol0+1.par2", name + ".vol1+1.par2"};
+
+  const auto clean = [&] {
+    for (const std::string &filename : setfiles)
+      remove(filename.c_str());
+  };
+  clean();
+
+  // Three blocks, in chunks of the half a block that two recovery blocks leave
+  // room for
+  const u32 blocksize = 1048576;
+  const u32 submissions = 2 * 3;
+  {
+    std::ofstream data(datafile, std::ofstream::out | std::ofstream::binary);
+    data << std::string(3 * blocksize, 'd');
+  }
+
+  int failed = 0;
+  for (u32 run = 0; run <= 3 * submissions && !failed; ++run) {
+    const Throws from = run <= submissions ? Throws::Submission
+                        : run <= 2 * submissions ? Throws::Future : Throws::DeferredFuture;
+    const u32 throwing = run == 0 ? 0 : 1 + (run - 1) % submissions;
+    const std::string when = throwing == 0 ? "building the processor"
+                             : (from == Throws::Submission ? "submission " :
+                                from == Throws::Future ? "the future of submission " :
+                                "the deferred future of submission ") + std::to_string(throwing);
+
+    u32 now = throwing == 0 ? WHILEBUILT : throwing;
+    bool gone = false;
+    Par2Creator creator("", ThrowingBackends(now, from, gone));
+    creator.SetSourceFiles({datafile});
+    creator.SetBlockSize(blocksize);
+    creator.SetRecoveryBlockCount(2);
+    creator.SetMemoryLimit(blocksize);
+
+    Result result = creator.Create(name);
+    if (result != eLogicError) {
+      std::cerr << "a create where " << when << " threw returned " << result << std::endl;
+      failed = 1;
+    } else if (gone) {
+      std::cerr << "a create where " << when << " threw freed what its processor was using" << std::endl;
+      failed = 1;
+    }
+    for (const std::string &filename : setfiles) {
+      if (!failed && std::ifstream(filename).good()) {
+        std::cerr << "a create where " << when << " threw left " << filename << std::endl;
+        failed = 1;
+      }
+    }
+
+    now = 0;
+    if (!failed && (result = creator.Create(name)) != eSuccess) {
+      std::cerr << "a create where " << when << " threw could not be done again: " << result << std::endl;
+      failed = 1;
+    }
+    for (const std::string &filename : setfiles) {
+      if (!failed && !std::ifstream(filename).good()) {
+        std::cerr << "a create done again did not write " << filename << std::endl;
+        failed = 1;
+      }
+    }
+    clean();
+  }
+
+  remove(datafile.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -2806,6 +3068,14 @@ int main() {
 
   if (test30()) {
     std::cerr << "FAILED: test30" << std::endl;
+    return 1;
+  }
+  if (test31()) {
+    std::cerr << "FAILED: test31" << std::endl;
+    return 1;
+  }
+  if (test32()) {
+    std::cerr << "FAILED: test32" << std::endl;
     return 1;
   }
 

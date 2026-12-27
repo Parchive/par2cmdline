@@ -23,6 +23,7 @@
 #include <iostream>
 #include <iterator>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #include "libpar2internal.h"
@@ -44,6 +45,10 @@ struct Hooks
   bool               builds = true;     // Whether a processor is built at all
   bool               inits = true;      // Whether Init succeeds
   bool               outputs = true;    // Whether GetOutput succeeds
+  u32                submissions = 0;   // How many submissions have been made
+  u32                failing = 0;       // The submission whose future holds an exception
+  u32                unfinished = 0;    // The first submission whose future is never ready
+  bool               deferred = false;  // Whether the futures do nothing until they are waited for
   u32                chunks = 0;        // How many chunks have ended
   u32                cancelafter = 0;   // Cancel at the end of this chunk
   std::atomic<bool>  cancelled{false};
@@ -65,7 +70,11 @@ public:
   void WaitForAdd(void) override {inner.WaitForAdd();}
   std::future<void> AddInput(const void *data, size_t length, u32 inputindex, const u16 *factors) override
   {
-    return inner.AddInput(data, length, inputindex, factors);
+    std::future<void> processed = Submit(data, length, inputindex, factors);
+    if (!hooks.deferred)
+      return processed;
+
+    return std::async(std::launch::deferred, [processed = std::move(processed)]() mutable {processed.get();});
   }
   void EndInput(void) override
   {
@@ -76,9 +85,29 @@ public:
   bool GetOutput(u32 index, void *out) override {return hooks.outputs && inner.GetOutput(index, out);}
 
 private:
-  ReedSolomon<Galois16> rs;
-  ReferenceProcessor    inner;
-  Hooks                &hooks;
+  std::future<void> Submit(const void *data, size_t length, u32 inputindex, const u16 *factors)
+  {
+    std::future<void> processed = inner.AddInput(data, length, inputindex, factors);
+    hooks.submissions++;
+
+    std::promise<void> promise;
+    if (hooks.submissions == hooks.failing)
+    {
+      promise.set_exception(std::make_exception_ptr(std::runtime_error("the submission failed")));
+      return promise.get_future();
+    }
+    if (hooks.unfinished != 0 && hooks.submissions >= hooks.unfinished)
+    {
+      promises.push_back(std::move(promise));
+      return promises.back().get_future();
+    }
+    return processed;
+  }
+
+  ReedSolomon<Galois16>            rs;
+  ReferenceProcessor               inner;
+  Hooks                           &hooks;
+  std::vector<std::promise<void> > promises;
 };
 
 // A processor which solves the erasures it is offered itself, counting them
@@ -179,6 +208,46 @@ private:
   size_t                                 chunklength = 0;
   std::vector<std::vector<u8> >          outputs;
   std::vector<std::shared_future<void> > pending;
+};
+
+// A processor which works on a submission until it is destroyed, throws when
+// given another, and notes whether what it was given lasted
+class BusyProcessor : public Processor
+{
+public:
+  explicit BusyProcessor(u32 &lasted) : lasted(lasted) {}
+  ~BusyProcessor(void)
+  {
+    if (data && data[0] == firstbyte && std::equal(expected.begin(), expected.end(), factors))
+      lasted++;
+  }
+
+  bool Init(size_t, u32 _outputcount) override {outputcount = _outputcount; return true;}
+  void SetChunkLength(size_t) override {}
+  void ResetOutput(void) override {}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *_data, size_t, u32, const u16 *_factors) override
+  {
+    if (data)
+      throw std::runtime_error("the processor is busy");
+
+    data = (const u8*)_data;
+    firstbyte = data[0];
+    factors = _factors;
+    expected.assign(factors, factors + outputcount);
+    return processed.get_future();
+  }
+  void EndInput(void) override {}
+  bool GetOutput(u32, void *) override {return false;}
+
+private:
+  u32                &lasted;
+  u32                 outputcount = 0;
+  const u8           *data = 0;
+  u8                  firstbyte = 0;
+  const u16          *factors = 0;
+  std::vector<u16>    expected;
+  std::promise<void>  processed;
 };
 
 // Counts the progress reported on solving a matrix
@@ -750,6 +819,96 @@ int test9() {
 }
 
 
+// A submission which fails stops the rebuild, whichever of its chunk's
+// submissions it is and whether or not its future says so before it is waited
+// for, and one still not finished when the input ends is not waited for
+int test10() {
+  const u32 submissions = 2 * 4;
+
+  for (u32 run = 0; run < 2 * submissions; ++run)
+  {
+    const u32 failing = 1 + run % submissions;
+    BlockSet set("regionrebuild_test10");
+    RegionRebuildOutcome outcome;
+
+    set.memorylimit = BLOCKSIZE / 2;
+    set.hooks.failing = failing;
+    set.hooks.deferred = run >= submissions;
+
+    bool thrown = false;
+    try
+    {
+      if (set.IntoNewFile({1}))
+        set.Rebuild(outcome);
+    }
+    catch (const std::runtime_error &)
+    {
+      thrown = true;
+    }
+
+    if (!thrown || !outcome.writing || !outcome.byteswritten.empty())
+    {
+      std::cerr << "test10: submission " << failing << " of " << submissions
+                << (set.hooks.deferred ? " failed in a deferred future" : " failed")
+                << " and the rebuild carried on" << std::endl;
+      return 1;
+    }
+  }
+
+  BlockSet set("regionrebuild_test10");
+  RegionRebuildOutcome outcome;
+
+  set.hooks.unfinished = 3;
+  if (!set.IntoNewFile({1}) || set.Rebuild(outcome) != eSuccess
+      || BlockSet::Contents(set.target) != set.original)
+  {
+    std::cerr << "test10: submissions not finished when the input ended stopped the rebuild" << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+
+// When a processor throws, what every processor was given lasts until they have
+// been destroyed
+int test11() {
+  const std::vector<Par2ByteRange> ranges = {{2 * BLOCKSIZE + 100, 100}, {3 * BLOCKSIZE + 500, 100}};
+
+  BlockSet set("regionrebuild_test11");
+  RegionRebuildOutcome outcome;
+
+  u32 built = 0;
+  u32 lasted = 0;
+  set.processor = [&](const ProcessorConfig &)
+  {
+    built++;
+    return std::unique_ptr<Processor>(new BusyProcessor(lasted));
+  };
+
+  bool thrown = false;
+  try
+  {
+    if (set.InPlace({2, 3}))
+      set.Rebuild(outcome, ranges);
+  }
+  catch (const std::runtime_error &)
+  {
+    thrown = true;
+  }
+
+  if (!thrown || built != 2 || lasted != built)
+  {
+    std::cerr << "test11: what " << lasted << " of " << built
+              << " processors were given lasted, and the rebuild "
+              << (thrown ? "threw" : "did not throw") << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -785,6 +944,14 @@ int main() {
   }
   if (test9()) {
     std::cerr << "FAILED: test9" << std::endl;
+    return 1;
+  }
+  if (test10()) {
+    std::cerr << "FAILED: test10" << std::endl;
+    return 1;
+  }
+  if (test11()) {
+    std::cerr << "FAILED: test11" << std::endl;
     return 1;
   }
 
