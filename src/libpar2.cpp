@@ -172,8 +172,18 @@ public:
     if (!stopped && packetsloaded == before && !opened)
       return eFileIOError;
 
-    prepared = PreparePackets();
     preparefailure = Par2Error();
+    try
+    {
+      prepared = PreparePackets();
+    }
+    catch (const std::bad_alloc &)
+    {
+      prepared = eMemoryError;
+      preparefailure.code = ecOutOfMemory;
+      preparefailure.message = "Memory ran out";
+      throw;
+    }
     errorlog.First(&preparefailure);
 
     if (setchanged)

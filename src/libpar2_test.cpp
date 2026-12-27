@@ -2848,9 +2848,10 @@ static std::string MD5Text(const std::string &data) {
 
 // Write a set with no recovery blocks which has block hashes for only the first
 // few files, and in which the last few are not recoverable. Other creators write
-// none for empty files, which Create leaves out.
+// none for empty files, which Create leaves out. Every file is described as being
+// of the claimed size, when there is one.
 static void WriteSet(const std::string &filename, const std::vector<std::string> &files, size_t hashed,
-                     size_t others = 0) {
+                     size_t others = 0, u64 claimed = 0) {
   const size_t blocksize = 4096;
   const size_t recoverable = files.size() - others;
   std::vector<std::string> packets;
@@ -2859,7 +2860,8 @@ static void WriteSet(const std::string &filename, const std::vector<std::string>
   for (size_t i = 0; i < files.size(); ++i) {
     const std::vector<char> read = ReadFile(files[i]);
     const std::string data(read.begin(), read.end());
-    const std::string about = MD5Text(data.substr(0, 16384)) + LittleEndian(data.size(), 8) + files[i];
+    const std::string about = MD5Text(data.substr(0, 16384))
+                              + LittleEndian(claimed != 0 ? claimed : data.size(), 8) + files[i];
     const std::string id = MD5Text(about);
     (i < recoverable ? ids : otherids).insert(std::string(id.rbegin(), id.rend()));
     packets.push_back(std::string("PAR 2.0\0FileDesc", 16) + id + MD5Text(data) + about
@@ -3109,6 +3111,34 @@ int test35() {
   return failed;
 }
 
+// A set which needs more blocks than can be held is refused by a verify as it
+// is when it is added
+int test36() {
+  const std::string name = "libpar2_test36";
+  const std::vector<std::string> files = {name + ".0", name + ".1"};
+  for (const std::string &file : files)
+    WriteTestFile(file, TestData(5000, 31));
+  WriteSet(name + ".par2", files, 0, 0, (u64)4096 << 31);
+
+  Par2Verifier verifier("");
+  const Result added = verifier.AddPar2File(name + ".par2");
+  const Result verified = verifier.Verify();
+  Par2Error error;
+  verifier.GetLastError(&error);
+
+  int failed = 0;
+  if (added != eLogicError || verified != added || error.code != ecTooManySourceBlocks) {
+    std::cerr << "a set with too many blocks returned " << added << " and " << verified << " with error "
+              << error.code << std::endl;
+    failed = 1;
+  }
+
+  for (const std::string &file : {files[0], files[1], name + ".par2"})
+    remove(file.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3253,6 +3283,10 @@ int main() {
   }
   if (test35()) {
     std::cerr << "FAILED: test35" << std::endl;
+    return 1;
+  }
+  if (test36()) {
+    std::cerr << "FAILED: test36" << std::endl;
     return 1;
   }
 

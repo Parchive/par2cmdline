@@ -223,6 +223,9 @@ protected:
   // which are not recoverable have DataBlocks of their own.
   bool AllocateSourceBlocks(void);
 
+  // Leave the source files with no blocks when they could not be allocated
+  void LeaveWithoutBlocks(void);
+
   // Create a verification hash table for all files for which we have not
   // found a complete version of the file and for which we have
   // a verification packet

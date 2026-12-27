@@ -1650,6 +1650,7 @@ bool Par2Repairer::CreateSourceFileList(void)
 // Determine the total number of DataBlocks for the recoverable source files
 // The allocate the DataBlocks and assign them to each source file
 bool Par2Repairer::AllocateSourceBlocks(void)
+try
 {
   sourceblockcount = 0;
 
@@ -1667,6 +1668,7 @@ bool Par2Repairer::AllocateSourceBlocks(void)
       if (blockcount > ((u32)~0) - sourceblockcount)
       {
         errorlog.Record(ecTooManySourceBlocks, "Too many source blocks in the recovery set");
+        LeaveWithoutBlocks();
         return false;
       }
 
@@ -1760,6 +1762,22 @@ bool Par2Repairer::AllocateSourceBlocks(void)
   }
 
   return true;
+}
+catch (...)
+{
+  LeaveWithoutBlocks();
+  throw;
+}
+
+void Par2Repairer::LeaveWithoutBlocks(void)
+{
+  sourceblockcount = 0;
+
+  for (auto *sourcefile : sourcefiles)
+  {
+    if (sourcefile)
+      sourcefile->SetBlocks(0, 0, sourceblocks.begin(), targetblocks.begin(), blocksize);
+  }
 }
 
 // Create a verification hash table for all files for which we have not
