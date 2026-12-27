@@ -816,7 +816,12 @@ static Result Repair(CommandLine &commandline, const Backends &backends, Printer
               << " recovery blocks available.\n";
     printer.Out(nlNormal, summary.str());
 
-    if (verified.recoveryblockcount >= verified.recoveryblocksneeded)
+    if (result == eRepairNotPossible && verified.recoveryblockcount >= verified.recoveryblocksneeded)
+    {
+      printer.Out(nlQuiet, "Repair is not possible.\n"
+                           "The files which are missing or damaged are not recoverable.\n");
+    }
+    else if (verified.recoveryblockcount >= verified.recoveryblocksneeded)
     {
       printer.Out(nlQuiet, "Repair is possible.\n");
 

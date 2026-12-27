@@ -239,12 +239,6 @@ public:
     fullhash = _fullhash;
   }
 
-  // Whether there are as many recovery blocks as a repair needs
-  bool CanRepair(void) const
-  {
-    return recoverypacketmap.size() >= RecoveryBlocksNeeded();
-  }
-
   Result Scan(const std::string &filename, const size_t memorylimit,
               const u32 _nthreads, const u32 _filethreads)
   {

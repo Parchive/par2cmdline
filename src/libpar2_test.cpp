@@ -3031,12 +3031,15 @@ int test34() {
   return failed;
 }
 
-// A file which is not recoverable is verified as the others are
+// A file which is not recoverable is verified as the others are, but only a
+// complete copy of it repairs it, and a repair without one leaves it as it is
 int test35() {
   const std::string name = "libpar2_test35";
   const std::vector<std::string> files = {name + ".data", name + ".other"};
   const std::string copy = name + ".copy";
   const std::string other = TestData(6 * 4096 - 10, 37);
+  std::string damaged = other;
+  damaged[17000] ^= 1;
 
   struct Case {
     const char *what;
@@ -3048,6 +3051,12 @@ int test35() {
   };
   const Case cases[] = {
     {"both files intact", "", other, false, eSuccess, eSuccess},
+    {"the other file damaged", "", damaged, false, eRepairNotPossible, eRepairNotPossible},
+    {"the other file missing", "", "", false, eRepairNotPossible, eRepairNotPossible},
+    {"the other file damaged and a copy of it", "", damaged, true, eRepairPossible, eSuccess},
+    {"the recoverable file damaged", "x", other, false, eRepairPossible, eSuccess},
+    {"both files damaged", "x", damaged, false, eRepairPossible, eRepairFailed},
+    {"one file damaged and the other missing", "x", "", false, eRepairPossible, eRepairFailed},
   };
 
   int failed = 0;

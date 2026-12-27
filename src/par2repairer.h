@@ -131,6 +131,10 @@ public:
   // ranges reduce it
   u32 RecoveryBlocksNeeded(void) const;
 
+  // Whether there are as many recovery blocks as a repair needs. False too when
+  // the only files which are not complete are ones a repair can do nothing for.
+  bool CanRepair(void) const;
+
 protected:
   // Steps in verifying and repairing files:
 
@@ -243,8 +247,16 @@ protected:
   // What the files scanned so far add up to, as a verify of the set says it
   Result ScanOutcome(void);
 
-  // Whether a file of the set is missing or has nothing found, or the recovery
-  // blocks fall short
+  // Whether every recoverable file, or every file the set describes, is
+  // complete under its own name
+  bool RecoverableFilesComplete(void) const;
+  bool AllFilesComplete(void) const;
+
+  // Whether a complete version of the file is inside the base path
+  bool HasRenamableCopy(const Par2RepairerSourceFile *sourcefile) const;
+
+  // Whether a file of the set is missing or has nothing found, one which is not
+  // recoverable is damaged, or the recovery blocks fall short
   bool ExtraFilesNeeded(void) const;
 
   // Attempt to match the data in the DiskFile with the source file, reporting

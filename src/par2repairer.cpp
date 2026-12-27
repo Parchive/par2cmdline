@@ -328,31 +328,66 @@ bool Par2Repairer::ExtraFilesNeeded(void) const
     return true;
 
   // A file missing under its own name or with nothing found may be among the
-  // extra files under another name
-  for (u32 filenumber = 0; filenumber < mainpacket->RecoverableFileCount(); ++filenumber)
+  // extra files under another name, and so may a copy of one which cannot be
+  // rebuilt
+  for (u32 filenumber = 0; filenumber < sourcefiles.size(); ++filenumber)
   {
     const Par2RepairerSourceFile *sourcefile = sourcefiles[filenumber];
     if (0 == sourcefile || 0 != sourcefile->GetCompleteFile())
       continue;
 
-    if (!sourcefile->GetTargetExists() || 0 == sourcefile->BlocksFound())
+    if (filenumber >= mainpacket->RecoverableFileCount()
+        || !sourcefile->GetTargetExists() || 0 == sourcefile->BlocksFound())
       return true;
   }
 
   return false;
 }
 
+bool Par2Repairer::RecoverableFilesComplete(void) const
+{
+  for (u32 filenumber = 0; filenumber < mainpacket->RecoverableFileCount() && filenumber < sourcefiles.size(); ++filenumber)
+  {
+    if (0 == sourcefiles[filenumber] || !sourcefiles[filenumber]->IsComplete())
+      return false;
+  }
+
+  return true;
+}
+
+bool Par2Repairer::AllFilesComplete(void) const
+{
+  return RecoverableFilesComplete()
+         && std::all_of(sourcefiles.begin(), sourcefiles.end(),
+                        [](const Par2RepairerSourceFile *sf) { return 0 == sf || sf->IsComplete(); });
+}
+
 Result Par2Repairer::ScanOutcome(void)
 {
   UpdateVerificationResults();
 
-  if (recoverypacketmap.size() < RecoveryBlocksNeeded())
+  if (!CanRepair())
     return eRepairNotPossible;
 
-  if (completefilecount < mainpacket->RecoverableFileCount())
-    return eRepairPossible;
+  return AllFilesComplete() ? eSuccess : eRepairPossible;
+}
 
-  return eSuccess;
+bool Par2Repairer::CanRepair(void) const
+{
+  if (recoverypacketmap.size() < RecoveryBlocksNeeded())
+    return false;
+
+  // A file which is not recoverable can only be replaced by a copy of it
+  return !RecoverableFilesComplete() || AllFilesComplete()
+         || std::any_of(sourcefiles.begin(), sourcefiles.end(),
+                        [this](const Par2RepairerSourceFile *sf) { return sf && !sf->IsComplete() && HasRenamableCopy(sf); });
+}
+
+bool Par2Repairer::HasRenamableCopy(const Par2RepairerSourceFile *sourcefile) const
+{
+  const DiskFile *copy = sourcefile->GetCompleteFile();
+
+  return copy != 0 && 0 == copy->FileName().compare(0, basepath.length(), basepath);
 }
 
 // Verify the source files and work out whether a repair is needed or possible
@@ -384,7 +419,7 @@ Result Par2Repairer::VerifyFiles(const std::string &basepath,
     return eFileIOError;
   }
 
-  const bool incomplete = completefilecount < mainpacket->RecoverableFileCount();
+  const bool incomplete = !AllFilesComplete();
 
   if (incomplete && !ExtraFilesNeeded())
     extrafilesskipped = std::any_of(extrafiles.begin(), extrafiles.end(),
@@ -437,7 +472,7 @@ try
   }
 
   // Are we still missing any files
-  if (completefilecount < mainpacket->RecoverableFileCount())
+  if (!RecoverableFilesComplete())
   {
     // Work out which files are being repaired, create them, and allocate
     // target DataBlocks to them, and remember them for later verification.
@@ -503,8 +538,8 @@ try
       return eCancelled;
   }
 
-  // Are all of the target files now complete?
-  if (verifyafter && completefilecount<mainpacket->RecoverableFileCount())
+  // Are all of the files now complete?
+  if (verifyafter && !AllFilesComplete())
   {
     return eRepairFailed;
   }
@@ -1975,7 +2010,7 @@ bool Par2Repairer::VerifySourceFiles(const std::string &basepath, std::vector<st
 // Scan any extra files specified on the command line
 bool Par2Repairer::VerifyExtraFiles(const std::vector<std::string> &extrafiles, const std::string &basepath, const bool renameonly)
 {
-  if (completefilecount < mainpacket->RecoverableFileCount())
+  if (!AllFilesComplete())
   {
     // Total size of extra files for mt-progress line
     u64 mttotalextrasize = 0;
@@ -3253,6 +3288,8 @@ void Par2Repairer::OpenInPlaceTargetFiles(void)
 // Rename any damaged or missnamed target files.
 bool Par2Repairer::RenameTargetFiles(const std::string &basepath)
 {
+  const auto recoverableend = sourcefiles.begin() + mainpacket->RecoverableFileCount();
+
   u32 filenumber = 0;
   std::vector<Par2RepairerSourceFile*>::iterator sf = sourcefiles.begin();
 
@@ -3262,8 +3299,10 @@ bool Par2Repairer::RenameTargetFiles(const std::string &basepath)
     Par2RepairerSourceFile *sourcefile = *sf;
     if (sourcefile)
     {
-      // If the target file exists but is not a complete version of the file
+      // If the target file exists but is not a complete version of the file,
+      // and there will be one to put in its place
       if (sourcefile->GetTargetExists() &&
+          (sf < recoverableend || HasRenamableCopy(sourcefile)) &&
           sourcefile->GetTargetFile() != sourcefile->GetCompleteFile() &&
           0 == inplacefiles.count(sourcefile->GetTargetFile()))
       {
@@ -3307,6 +3346,10 @@ bool Par2Repairer::RenameTargetFiles(const std::string &basepath)
     const bool complete = std::any_of(sourcefiles.begin(), sourcefiles.end(),
                                       [copy](const Par2RepairerSourceFile *sf) { return sf && sf->GetCompleteFile() == copy; });
 
+    // A file which is not recoverable is not rebuilt
+    if (std::find(sourcefiles.begin(), recoverableend, other.second) == recoverableend)
+      continue;
+
     // A file holding none of the blocks is not a copy at all
     const Par2RepairerSourceFile *sourcefile = other.second;
     std::vector<DataBlock>::iterator block = sourcefile->SourceBlocks();
@@ -3344,9 +3387,7 @@ bool Par2Repairer::RenameTargetFiles(const std::string &basepath)
     {
       // If there is no targetfile and there is a complete version. One outside
       // the base path is copied into place instead.
-      if (sourcefile->GetTargetFile() == 0 &&
-          sourcefile->GetCompleteFile() != 0 &&
-          0 == sourcefile->GetCompleteFile()->FileName().compare(0, basepath.length(), basepath))
+      if (sourcefile->GetTargetFile() == 0 && HasRenamableCopy(sourcefile))
       {
         DiskFile *targetfile = sourcefile->GetCompleteFile();
         const std::string targetname = sourcefile->TargetFileName();
@@ -3415,7 +3456,7 @@ bool Par2Repairer::CreateTargetFiles(void)
   std::vector<Par2RepairerSourceFile*>::iterator sf = sourcefiles.begin();
 
   // Create any missing target files
-  while (sf != sourcefiles.end() && filenumber < mainpacket->TotalFileCount())
+  while (sf != sourcefiles.end() && filenumber < mainpacket->RecoverableFileCount())
   {
     Par2RepairerSourceFile *sourcefile = *sf;
     if (sourcefile)
