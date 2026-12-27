@@ -172,8 +172,18 @@ public:
     if (!stopped && packetsloaded == before && !opened)
       return eFileIOError;
 
-    prepared = PreparePackets();
     preparefailure = Par2Error();
+    try
+    {
+      prepared = PreparePackets();
+    }
+    catch (const std::bad_alloc &)
+    {
+      prepared = eMemoryError;
+      preparefailure.code = ecOutOfMemory;
+      preparefailure.message = "Memory ran out";
+      throw;
+    }
     errorlog.First(&preparefailure);
 
     if (setchanged)
@@ -237,12 +247,6 @@ public:
   void SetFullHash(const bool _fullhash)
   {
     fullhash = _fullhash;
-  }
-
-  // Whether there are as many recovery blocks as a repair needs
-  bool CanRepair(void) const
-  {
-    return recoverypacketmap.size() >= RecoveryBlocksNeeded();
   }
 
   Result Scan(const std::string &filename, const size_t memorylimit,

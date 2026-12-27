@@ -83,6 +83,9 @@ public:
   void SetCompleteFile(DiskFile *diskfile);
   DiskFile* GetCompleteFile(void) const;
 
+  // Whether the target file is the full undamaged version
+  bool IsComplete(void) const {return completefile != 0 && completefile == targetfile;}
+
   // Compute/Get the filename for the final repaired version of the file
   void ComputeTargetFileName(const std::string &path, FilenameMatcher &matcher, const ErrorLog *errorlog = 0);
   std::string TargetFileName(void) const;

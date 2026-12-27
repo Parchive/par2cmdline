@@ -131,6 +131,10 @@ public:
   // ranges reduce it
   u32 RecoveryBlocksNeeded(void) const;
 
+  // Whether there are as many recovery blocks as a repair needs. False too when
+  // the only files which are not complete are ones a repair can do nothing for.
+  bool CanRepair(void) const;
+
 protected:
   // Steps in verifying and repairing files:
 
@@ -215,8 +219,12 @@ protected:
   bool CreateSourceFileList(void);
 
   // Determine the total number of DataBlocks for the recoverable source files
-  // The allocate the DataBlocks and assign them to each source file
+  // The allocate the DataBlocks and assign them to each source file. The files
+  // which are not recoverable have DataBlocks of their own.
   bool AllocateSourceBlocks(void);
+
+  // Leave the source files with no blocks when they could not be allocated
+  void LeaveWithoutBlocks(void);
 
   // Create a verification hash table for all files for which we have not
   // found a complete version of the file and for which we have
@@ -242,8 +250,16 @@ protected:
   // What the files scanned so far add up to, as a verify of the set says it
   Result ScanOutcome(void);
 
-  // Whether a file of the set is missing or has nothing found, or the recovery
-  // blocks fall short
+  // Whether every recoverable file, or every file the set describes, is
+  // complete under its own name
+  bool RecoverableFilesComplete(void) const;
+  bool AllFilesComplete(void) const;
+
+  // Whether a complete version of the file is inside the base path
+  bool HasRenamableCopy(const Par2RepairerSourceFile *sourcefile) const;
+
+  // Whether a file of the set is missing or has nothing found, one which is not
+  // recoverable is damaged, or the recovery blocks fall short
   bool ExtraFilesNeeded(void) const;
 
   // Attempt to match the data in the DiskFile with the source file, reporting
@@ -428,6 +444,8 @@ protected:
   bool                      blocksallocated;         // Whether or not the DataBlocks have been allocated
   std::vector<DataBlock>    sourceblocks;            // The DataBlocks that will be read from disk
   std::vector<DataBlock>    targetblocks;            // The DataBlocks that will be written to disk
+  std::vector<DataBlock>    othersourceblocks;       // The DataBlocks of the files which are not recoverable
+  std::vector<DataBlock>    othertargetblocks;
 
   u32                       windowtable[256];        // Table for sliding CRCs
 
