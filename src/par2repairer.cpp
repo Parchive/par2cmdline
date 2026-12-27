@@ -1662,7 +1662,7 @@ try
     if (sourcefile)
     {
       u32 blockcount = sourcefile->BlockCount();
-      if (blockcount > ((u32)~0) - sourceblockcount)
+      if (blockcount > MAX_SOURCE_BLOCKS - sourceblockcount)
       {
         errorlog.Record(ecTooManySourceBlocks, "Too many source blocks in the recovery set");
         LeaveWithoutBlocks();

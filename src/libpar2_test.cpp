@@ -3118,19 +3118,24 @@ int test36() {
   const std::vector<std::string> files = {name + ".0", name + ".1"};
   for (const std::string &file : files)
     WriteTestFile(file, TestData(5000, 31));
-  WriteSet(name + ".par2", files, 0, 0, (u64)4096 << 31);
-
-  Par2Verifier verifier("");
-  const Result added = verifier.AddPar2File(name + ".par2");
-  const Result verified = verifier.Verify();
-  Par2Error error;
-  verifier.GetLastError(&error);
 
   int failed = 0;
-  if (added != eLogicError || verified != added || error.code != ecTooManySourceBlocks) {
-    std::cerr << "a set with too many blocks returned " << added << " and " << verified << " with error "
-              << error.code << std::endl;
-    failed = 1;
+  for (u64 blocks : {(u64)16384, (u64)16385, (u64)1 << 31}) {
+    WriteSet(name + ".par2", files, 0, 0, blocks * 4096);
+
+    Par2Verifier verifier("");
+    const Result added = verifier.AddPar2File(name + ".par2");
+    const Result verified = verifier.Verify();
+    Par2Error error;
+    verifier.GetLastError(&error);
+
+    const bool held = blocks <= 16384;
+    if (added != (held ? eSuccess : eLogicError) || verified != (held ? eRepairNotPossible : eLogicError)
+        || error.code != (held ? ecNone : ecTooManySourceBlocks)) {
+      std::cerr << "a set of two files with " << blocks << " blocks each returned " << added << " and "
+                << verified << " with error " << error.code << std::endl;
+      failed = 1;
+    }
   }
 
   for (const std::string &file : {files[0], files[1], name + ".par2"})
