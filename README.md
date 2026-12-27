@@ -228,7 +228,7 @@ The `-f` option is used when you create additional recovery data e.g. if you hav
 
 This specifies the same block size (which is a requirement for additional recovery files), 5% recovery data, and a first block number of 300.
 
-The `-m` option controls how much memory par2cmdline uses. It defaults to 16 MB unless you override it.
+The `-m` option controls how much memory par2cmdline uses. It defaults to an eighth of total physical memory, or of the limit on a container or cgroup where that is lower, and to no less than 256 MB where there is more than that.
 
 When creating PAR2 recovery files you might want to fill up a storage medium like a DVD or a Blu-Ray. Therefore we can set the target size of the recovery files by issuing the following command:
 

@@ -57,7 +57,7 @@ Be more verbose
 .RB "Be more quiet (" "\-q \-q" " gives silence)"
 .TP
 .B \-m<n>, \-\-memory <n>
-Memory (in MB) to use (default is half of total physical memory)
+Memory (in MB) to use (default is an eighth of total physical memory)
 .TP
 .B \-t<n>, \-\-threads <n>
 .RB "Number of threads used for main processing (default auto-detected)"
@@ -195,7 +195,7 @@ This would also create 9 PAR2 files, but they would be able to correct up to 269
 
 This specifies the same block size (which is a requirement for additional recovery files), 5% recovery data, and a first block number of 300.
 
-The "-m" option controls how much memory par2 uses. It defaults to half of total physical memory unless you override it.
+The "-m" option controls how much memory par2 uses. It defaults to an eighth of total physical memory, or of the limit on a container or cgroup where that is lower, and to no less than 256 MB where there is more than that.
 
 CREATING PAR2 FILES FOR MULTIPLE DATA FILES
 
