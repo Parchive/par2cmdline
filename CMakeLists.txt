@@ -149,6 +149,7 @@ set(PAR2_PUBLIC_HEADERS
 )
 
 add_library(libpar2 STATIC
+  src/containerlimits.cpp src/containerlimits.h
   src/crc.cpp src/crc.h
   src/creatorpacket.cpp src/creatorpacket.h
   src/criticalpacket.cpp src/criticalpacket.h

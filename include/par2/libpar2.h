@@ -654,9 +654,10 @@ public:
 
   // Memory in bytes that the work may use for its buffers, the -m option, which
   // the command line takes in megabytes. Zero selects the default, an eighth of
-  // the physical memory, and no less than 256MB on a machine with more.
-  // Anything below 1MB is taken as 1MB, the least the command line allows. It
-  // is read by the next AddPar2File, Verify, VerifyFile or Repair.
+  // the physical memory or of what a container or cgroup allows of it, and no
+  // less than 256MB where there is more. Anything below 1MB is taken as 1MB, the
+  // least the command line allows. It is read by the next AddPar2File, Verify,
+  // VerifyFile or Repair.
   void SetMemoryLimit(const size_t memorylimit);
 
   // Look for blocks which are not where the set says they should be, the -N
@@ -892,8 +893,9 @@ public:
   void SetFirstRecoveryBlock(const u32 firstblock);
 
   // How much memory the work may use. Zero leaves it at the default, an eighth
-  // of the physical memory, and no less than 256MB on a machine with more.
-  // Anything below 1MB is taken as 1MB, the least the command line allows.
+  // of the physical memory or of what a container or cgroup allows of it, and no
+  // less than 256MB where there is more. Anything below 1MB is taken as 1MB, the
+  // least the command line allows.
   void SetMemoryLimit(const size_t memorylimit);
 
   // The -t and -T equivalents. Either left zero stays at the default.

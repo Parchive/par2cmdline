@@ -251,12 +251,17 @@ typedef unsigned int     size_t;
 namespace par2
 {
 
-// The physical memory of the machine in bytes, or 0 if it cannot be found
+// The physical memory of the machine in bytes, or what a container or cgroup
+// allows of it, or 0 if it cannot be found
 u64 GetTotalPhysicalMemory(void);
 
+// The number of CPUs there are to run on, or what the CPU affinity, a container
+// or a cgroup allows of them, and 1 if it cannot be found
+u32 GetAvailableCpuCount(void);
+
 // What the work may use when the caller sets no limit of its own: an eighth of
-// the physical memory, and no less than 256MB on a machine with more, or 256MB
-// when the memory cannot be found
+// the memory GetTotalPhysicalMemory gives, and no less than 256MB where there is
+// more, or 256MB when the memory cannot be found
 size_t DefaultMemoryLimit(void);
 
 // What the work may use: the caller's limit, or the default when it set none,

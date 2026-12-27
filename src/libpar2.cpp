@@ -19,8 +19,24 @@
 
 #include "libpar2internal.h"
 
+#ifdef __linux__
+#include <fstream>
+#include <sched.h>
+#include "containerlimits.h"
+#endif
+
 namespace par2
 {
+
+#ifdef __linux__
+static std::string ReadWholeFile(const std::string &path)
+{
+  std::ifstream file(path);
+  std::ostringstream contents;
+  contents << file.rdbuf();
+  return contents.str();
+}
+#endif
 
 // This webpage has code to get physical memory size on many OSes
 // http://nadeausoftware.com/articles/2012/09/c_c_tip_how_get_physical_memory_size_system
@@ -65,10 +81,13 @@ u64 GetTotalPhysicalMemory(void)
 {
   long pages = sysconf(_SC_PHYS_PAGES);
   long page_size = sysconf(_SC_PAGESIZE);
-  if (pages <= 0 || page_size <= 0)
-    return 0;
+  const u64 memory = (pages <= 0 || page_size <= 0) ? 0 : (u64)pages * (u64)page_size;
 
-  return (u64)pages * (u64)page_size;
+#ifdef __linux__
+  return LimitMemory(memory, ReadWholeFile);
+#else
+  return memory;
+#endif
 }
 #else
 // default version == unable to request memory size
@@ -78,9 +97,24 @@ u64 GetTotalPhysicalMemory(void)
 }
 #endif
 
+u32 GetAvailableCpuCount(void)
+{
+  u32 cpus = std::thread::hardware_concurrency();
+
+#ifdef __linux__
+  cpu_set_t allowed;
+  if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0)
+    cpus = std::min(cpus != 0 ? cpus : (u32)CPU_SETSIZE, (u32)CPU_COUNT(&allowed));
+
+  cpus = LimitCpus(cpus, ReadWholeFile);
+#endif
+
+  return std::max(1u, cpus);
+}
+
 size_t DefaultMemoryLimit(void)
 {
-  // 1/8th of total physical memory, floored to 256MiB on a machine with more
+  // 1/8th of the memory there is to use, floored to 256MiB where there is more
   // than that, and 256MiB when it cannot be found
   const u64 total = GetTotalPhysicalMemory() / 1048576;
   u64 limit = total / 8;

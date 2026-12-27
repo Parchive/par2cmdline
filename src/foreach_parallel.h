@@ -42,7 +42,7 @@ inline u32 default_threads(void)
 #ifdef PAR2_DEFAULT_THREADS
   return std::min<u32>(PAR2_DEFAULT_THREADS, MAX_THREAD_COUNT);
 #else
-  return std::max(1u, (u32)std::thread::hardware_concurrency());
+  return GetAvailableCpuCount();
 #endif
 }
 
