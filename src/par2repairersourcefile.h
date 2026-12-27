@@ -123,7 +123,8 @@ protected:
 
   bool                         targetexists;        // Whether the target file exists
   DiskFile                    *targetfile;          // The final version of the file
-  DiskFile                    *completefile;        // A complete version of the file
+  std::atomic<DiskFile*>       completefile;        // A complete version of the file, set by one
+                                                    // scan while others read it
 
   std::string                  targetfilename;      // The filename of the target file
   std::vector<std::string>     otherfilenames;      // Where else the file may be on disk
