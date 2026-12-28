@@ -53,8 +53,38 @@ echo $banner
 echo $dashes
 
 rm -f test-1.data test-3.data
+
+# A dangling link looks missing during verification but prevents creation of
+# the second target. The first target must be removed before we retry.
+ln -s missing test-3.data || exit 1
+status=0
+$PARBINARY r -qq testdata.par || status=$?
+if [ "$status" -ne 6 ] || [ ! -L test-3.data ]; then
+  echo "ERROR: Expected an I/O error creating the second PAR1 target" >&2
+  exit 1
+fi
+if [ -e test-1.data ]; then
+  echo "ERROR: PAR1 repair left the first target behind" >&2
+  exit 1
+fi
+
+# Repeat with a damaged first file and a backup from an earlier repair.
+printf 'damaged\n' > damaged || exit 1
+printf 'older backup\n' > older || exit 1
+cp damaged test-1.data || exit 1
+cp older test-1.data.1 || exit 1
+status=0
+$PARBINARY r -qq testdata.par || status=$?
+if [ "$status" -ne 6 ] || ! cmp -s damaged test-1.data ||
+   ! cmp -s older test-1.data.1 || [ -e test-1.data.2 ]; then
+  echo "ERROR: Failed PAR1 repair did not restore the damaged file and preserve the older backup" >&2
+  exit 1
+fi
+rm test-3.data || exit 1
+
 $PARBINARY r testdata.par || { echo "ERROR: Reconstruction of two files using PAR 1.0 failed" ; exit 1; } >&2
 cmp -s test-1.data test-1.data.orig && cmp -s test-3.data test-3.data.orig || { echo "ERROR: Repaired files do not match originals" ; exit 1; } >&2
+cmp -s older test-1.data.1 && cmp -s damaged test-1.data.2 || { echo "ERROR: Unexpected PAR1 backups after successful retry" ; exit 1; } >&2
 
 # A complete file under the wrong name is only temporarily a backup.
 mv test-2.data test-1.data || exit 1

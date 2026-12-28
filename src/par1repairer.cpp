@@ -56,6 +56,7 @@ Par1Repairer::Par1Repairer(std::ostream &sout, std::ostream &serr, const NoiseLe
 , missingfilecount(0)
 , verifylist()
 , backuplist()
+, backupnames()
 , parlist()
 , inputblocks()
 , outputblocks()
@@ -188,7 +189,10 @@ Result Par1Repairer::Process(const size_t memorylimit,
 
       // Rename any damaged or missnamed target files.
       if (!RenameTargetFiles())
+      {
+        DeleteIncompleteTargetFiles();
         return eFileIOError;
+      }
 
       // Are we still missing any files
       if (completefilecount<sourcefiles.size())
@@ -196,7 +200,10 @@ Result Par1Repairer::Process(const size_t memorylimit,
         // Work out which files are being repaired, create them, and allocate
         // target DataBlocks to them, and remember them for later verification.
         if (!CreateTargetFiles())
+        {
+          DeleteIncompleteTargetFiles();
           return eFileIOError;
+        }
 
         // Work out which data blocks are available, which need to be recreated,
         // and compute the appropriate Reed Solomon matrix.
@@ -255,6 +262,7 @@ Result Par1Repairer::Process(const size_t memorylimit,
       // Are all of the target files now complete?
       if (completefilecount<sourcefiles.size())
       {
+        DeleteIncompleteTargetFiles();
         serr << "Repair Failed." << std::endl;
         return eRepairFailed;
       }
@@ -1037,16 +1045,20 @@ bool Par1Repairer::RenameTargetFiles(void)
       DiskFile *targetfile = sourcefile->GetTargetFile();
 
       // Rename it
+      const std::string original = targetfile->FileName();
       diskfilemap.Remove(targetfile);
 
-      if (!targetfile->Rename())
-        return false;
-
-      backuplist.push_back(targetfile);
+      const bool renamed = targetfile->Rename();
 
       bool success = diskfilemap.Insert(targetfile);
       assert(success);
       (void)success;
+
+      if (!renamed)
+        return false;
+
+      backuplist.push_back(targetfile);
+      backupnames[targetfile] = original;
 
       // We no longer have a target file
       sourcefile->SetTargetExists(false);
@@ -1071,16 +1083,21 @@ bool Par1Repairer::RenameTargetFiles(void)
 
       // Rename it
       diskfilemap.Remove(targetfile);
-      if (!targetfile->Rename(sourcefile->FileName()))
-        return false;
+      const bool renamed = targetfile->Rename(sourcefile->FileName());
       bool success = diskfilemap.Insert(targetfile);
       assert(success);
       (void)success;
 
+      if (!renamed)
+        return false;
+
       // A backup renamed into place is no longer a backup
       std::vector<DiskFile*>::iterator backup = std::find(backuplist.begin(), backuplist.end(), targetfile);
       if (backup != backuplist.end())
+      {
         backuplist.erase(backup);
+        backupnames.erase(targetfile);
+      }
 
       // This file is now the target file
       sourcefile->SetTargetExists(true);
@@ -1389,7 +1406,7 @@ bool Par1Repairer::VerifyTargetFiles(void)
   return finalresult;
 }
 
-// Delete all of the partly reconstructed files
+// Delete incomplete replacements and restore the damaged files
 bool Par1Repairer::DeleteIncompleteTargetFiles(void)
 {
   std::list<Par1RepairerSourceFile*>::iterator sf = verifylist.begin();
@@ -1398,7 +1415,7 @@ bool Par1Repairer::DeleteIncompleteTargetFiles(void)
   while (sf != verifylist.end())
   {
     Par1RepairerSourceFile *sourcefile = *sf;
-    if (sourcefile->GetTargetExists())
+    if (sourcefile->GetTargetExists() && sourcefile->GetTargetFile() != sourcefile->GetCompleteFile())
     {
       DiskFile *targetfile = sourcefile->GetTargetFile();
 
@@ -1418,6 +1435,34 @@ bool Par1Repairer::DeleteIncompleteTargetFiles(void)
     }
 
     ++sf;
+  }
+
+  // Put back the damaged files which were renamed out of their way, where
+  // nothing has been left at the name
+  for (size_t i = backuplist.size(); i-- > 0; )
+  {
+    DiskFile *backup = backuplist[i];
+
+    auto original = backupnames.find(backup);
+    if (original == backupnames.end() || DiskFile::FileExists(original->second))
+      continue;
+
+    if (backup->IsOpen())
+      backup->Close();
+
+    diskfilemap.Remove(backup);
+
+    const bool restored = backup->Rename(original->second);
+
+    bool success = diskfilemap.Insert(backup);
+    assert(success);
+    (void)success;
+
+    if (restored)
+    {
+      backupnames.erase(original);
+      backuplist.erase(backuplist.begin() + i);
+    }
   }
 
   return true;
