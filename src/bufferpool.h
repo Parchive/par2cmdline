@@ -70,20 +70,6 @@ public:
     return slab.data() + index * buffersize;
   }
 
-  // Takes a buffer, and returns whether there was one which was not in use
-  bool TryTake(size_t &index)
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-
-    if (unused.empty())
-      return false;
-
-    index = unused.back();
-    unused.pop_back();
-
-    return true;
-  }
-
   // Takes a buffer, waiting for one to be given back if every one of them is
   // in use
   size_t Take()
