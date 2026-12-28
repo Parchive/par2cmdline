@@ -2114,6 +2114,26 @@ int test16() {
 #endif
 }
 
+// A basepath of "." or ".." is the directory it names
+int test17() {
+  std::ofstream("test17_input.txt") << "commandline_test test17\n";
+  const std::vector<std::string> expected = {DiskFile::GetCanonicalPathname("test17_input.txt")};
+
+  int failed = 0;
+  for (const char *basepath : {".", ".."}) {
+    const char *argv[] = {"par2", "create", "-B", basepath, "test17.par2", "test17_input.txt"};
+    std::ostringstream sout, serr;
+    CommandLine commandline(sout, serr);
+    if (!commandline.Parse(6, argv) || commandline.GetExtraFiles() != expected) {
+      std::cout << "test17 did not take the file with -B " << basepath << ": " << sout.str() << serr.str() << std::endl;
+      failed = 1;
+    }
+  }
+
+  remove("test17_input.txt");
+  return failed;
+}
+
 int main() {
   std::cout << "Tests 1 through 4 were moved to libpar2_test." << std::endl;
 
@@ -2165,6 +2185,10 @@ int main() {
   }
   if (test16()) {
     std::cerr << "FAILED: test16" << std::endl;
+    return 1;
+  }
+  if (test17()) {
+    std::cerr << "FAILED: test17" << std::endl;
     return 1;
   }
 

@@ -866,7 +866,10 @@ bool CommandLine::ReadArgs(int argc, const char * const *argv)
 
   if (result.count("basepath")) // Set the basepath manually
   {
-    basepath = DiskFile::GetCanonicalPathname(value("basepath"));
+    std::string path = value("basepath");
+    if (!path.empty() && path.back() == '.')
+      path += PATHSEP;
+    basepath = DiskFile::GetCanonicalPathname(path);
     if (operation == opCreate && !DiskFile::DirectoryExists(basepath))
     {
       invalid("basepath", value("basepath"));
