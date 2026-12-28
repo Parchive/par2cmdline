@@ -336,23 +336,24 @@ bool CommandLine::Parse(int argc, const char * const *argv)
     if (!ComputeBlockSize())
       return false;
 
-    sourceblockcount = 0;
+    u64 blocks = 0;
     largestfilesize = 0;
     for (std::vector<std::string>::const_iterator i=extrafiles.begin(); i!=extrafiles.end(); i++)
     {
       u64 filesize = filesize_cache.get(*i);
-      sourceblockcount += (u32) ((filesize + blocksize-1) / blocksize);
+      blocks += (filesize + blocksize-1) / blocksize;
       if (filesize > largestfilesize)
       {
 	largestfilesize = filesize;
       }
     }
 
-    if (sourceblockcount > 32768)
+    if (blocks > 32768)
     {
-      serr << "Too many source blocks (" << sourceblockcount << " > 32768)." << std::endl;
+      serr << "Too many source blocks (" << blocks << " > 32768)." << std::endl;
       return false;
     }
+    sourceblockcount = (u32)blocks;
 
     if (!ComputeRecoveryBlockCount(serr,
 				   &recoveryblockcount,
