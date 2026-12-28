@@ -121,7 +121,8 @@ public:
 					bool recoveryblockcountset,
 					u32 redundancy,
 					u64 redundancysize,
-					u64 largestfilesize);
+					u64 largestfilesize,
+					u64 criticalpacketsize);
 
 protected:
   // Read the text of arguments into the class's variables
@@ -133,6 +134,9 @@ protected:
 
   // Use values like block count to compute the block size
   bool ComputeBlockSize();
+
+  // Work out the size of one copy of the packets which describe the set
+  u64 ComputeCriticalPacketSize();
 
   // Use values like % recovery data to compute the number of recover blocks
   bool ComputeRecoveryBlockCount();

@@ -160,7 +160,7 @@ The command line parameters for par2cmdline are as follow:
     -b, --block-count <n>     : Set the Block-Count
     -s, --block-size <n>      : Set the Block-Size (don't use both -b and -s)
     -r, --redundancy <n>      : Level of redundancy (%)
-        --redundancy-size <n> : Total size of the recovery data, in bytes or with
+        --redundancy-size <n> : Total size of the PAR2 files, in bytes or with
                                 k, m or g after the number (-r<c><n>, with <c> one
                                 of k, m or g, does the same)
     -c, --recovery-blocks <n> : Recovery block count (don't use both -r and -c)
@@ -220,7 +220,7 @@ To create 10% recovery data instead of the default of 5% and also to use a block
 
 This would also create 9 PAR2 files, but they would be able to correct up to 269 errors totalling 80 MB. Since twice as much recovery data is created, it will take about 16 minutes to do so with a 1500 MHz CPU.
 
-The `-u` and `-n` options can be used to control exactly how many recovery files are created and how the recovery blocks are distributed among them. They do not affect the total quantity of recovery data created.
+The `-u` and `-n` options can be used to control exactly how many recovery files are created and how the recovery blocks are distributed among them. They do not affect the total quantity of recovery data created, unless you ask for a total size as below.
 
 The `-f` option is used when you create additional recovery data e.g. if you have already created 10% and want another 5% then you might use the following command:
 
@@ -234,7 +234,7 @@ When creating PAR2 recovery files you might want to fill up a storage medium lik
 
     par2 create -rm200 recovery.par2 *
 
-It makes no sense to set an insanely high recovery size. The command will make that the resulting sum of the PAR2 files approaches the requested size. It is an estimate so don't go too crazy.
+The resulting sum of the PAR2 files approaches the requested size without going over it. Every PAR2 file also holds the checksums of the source blocks, the larger ones several times over, so some sizes are too small to meet. par2 then creates one recovery block for each recovery file, and warns that the result is over the size. Fewer source blocks (`-b`) or recovery files (`-n`) leave more room for recovery data.
 
 ## Creating PAR2 files for multiple data files
 

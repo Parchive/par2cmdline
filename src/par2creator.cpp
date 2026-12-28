@@ -783,13 +783,36 @@ static u32 CriticalPacketCopies(u32 recoveryblockcount)
   return copies;
 }
 
+bool ComputeRecoveryFilesSize(std::string *error,
+                              u64 *size,
+                              Scheme recoveryfilescheme,
+                              u32 recoveryfilecount,
+                              u32 recoveryblockcount,
+                              u64 largestfilesize,
+                              u64 blocksize,
+                              u64 criticalpacketsize)
+{
+  if (!ComputeRecoveryFileCount(error, &recoveryfilecount, recoveryfilescheme, recoveryblockcount, largestfilesize, blocksize))
+    return false;
+
+  // Each file has one creator packet, whatever else is in it
+  CreatorPacket creatorpacket;
+  creatorpacket.Create(MD5Hash(), *NewMD5Stream(Backends()));
+
+  *size = recoveryblockcount * (sizeof(RECOVERYBLOCKPACKET) + blocksize);
+  for (const FileAllocation &file : AllocateRecoveryBlocks(recoveryfilescheme, recoveryfilecount, recoveryblockcount, 0, largestfilesize, blocksize))
+    *size += CriticalPacketCopies(file.count) * criticalpacketsize + creatorpacket.PacketLength();
+
+  return true;
+}
+
 // Create all of the output files and allocate all packets to appropriate file offsets.
 bool Par2SetCreator::InitialiseOutputFiles(void)
 {
   // Allocate the recovery packets
   recoverypackets.resize(recoveryblockcount);
 
-  // Choose filenames and decide which recovery blocks to place in each file
+  // Decide which recovery blocks to place in each file, and choose filenames
   std::vector<FileAllocation> fileallocations = AllocateRecoveryBlocks(recoveryfilescheme,
                                                                        recoveryfilecount,
                                                                        recoveryblockcount,

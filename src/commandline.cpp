@@ -95,7 +95,7 @@ static void AddOptions(cxxopts::Options &parser)
     ("b,block-count", "Set the Block-Count (default 2000)", cxxopts::value<std::string>(), "<n>")
     ("s,block-size", "Set the Block-Size (don't use both -b and -s)", cxxopts::value<std::string>(), "<n>")
     ("r,redundancy", "Level of redundancy (%, default 5%)", cxxopts::value<std::string>(), "<n>")
-    ("redundancy-size", "Total size of the recovery data, in bytes or with k, m or g after the number (don't use both -r and --redundancy-size)", cxxopts::value<std::string>(), "<n>")
+    ("redundancy-size", "Total size of the PAR2 files, in bytes or with k, m or g after the number (don't use both -r and --redundancy-size)", cxxopts::value<std::string>(), "<n>")
     ("c,recovery-blocks", "Recovery Block-Count (don't use both -r and -c)", cxxopts::value<std::string>(), "<n>")
     ("f,first-recovery-block", "First Recovery-Block-Number (default 0)", cxxopts::value<std::string>(), "<n>")
     ("u,uniform", "Uniform recovery file sizes (default is variable)")
@@ -364,7 +364,8 @@ bool CommandLine::Parse(int argc, const char * const *argv)
 				   recoveryblockcountset,
 				   redundancy,
 				   redundancysize,
-				   largestfilesize))
+				   largestfilesize,
+				   redundancysize > 0 ? ComputeCriticalPacketSize() : 0))
     {
       return false;
     }
@@ -1251,6 +1252,25 @@ bool CommandLine::ComputeBlockSize() {
 }
 
 
+u64 CommandLine::ComputeCriticalPacketSize()
+{
+  u64 size = sizeof(MAINPACKET) + extrafiles.size() * sizeof(MD5Hash);
+
+  for (const std::string &file : extrafiles)
+  {
+    Par2CreatorSourceFile sourcefile;
+    sourcefile.CreatePackets(file, filesize_cache.get(file), blocksize, basepath);
+
+    std::list<CriticalPacket*> packets;
+    sourcefile.RecordCriticalPackets(packets);
+    for (const CriticalPacket *packet : packets)
+      size += packet->PacketLength();
+  }
+
+  return size;
+}
+
+
 // Determine how many recovery blocks to create based on the source block
 // count and the requested level of redundancy.
 bool CommandLine::ComputeRecoveryBlockCount(std::ostream &serr,
@@ -1263,7 +1283,8 @@ bool CommandLine::ComputeRecoveryBlockCount(std::ostream &serr,
 					    bool recoveryblockcountset,
 					    u32 redundancy,
 					    u64 redundancysize,
-					    u64 largestfilesize)
+					    u64 largestfilesize,
+					    u64 criticalpacketsize)
 {
   if (recoveryblockcountset) {
     // no need to assign value.
@@ -1278,44 +1299,46 @@ bool CommandLine::ComputeRecoveryBlockCount(std::ostream &serr,
   }
   else if (redundancysize > 0)
   {
-    const u64 overhead_per_recovery_file = sourceblockcount * (u64) 21;
-    const u64 recovery_packet_size = blocksize + (u64) 70;
-    if (recoveryfilecount == 0)
-    {
-      u32 estimatedFileCount = 15;
-      u64 overhead = estimatedFileCount * overhead_per_recovery_file;
-      u32 estimatedrecoveryblockcount;
-      if (overhead > redundancysize)
-      {
-        estimatedrecoveryblockcount = 1;  // at least 1
-      }
-      else
-      {
-	estimatedrecoveryblockcount = (u32)((redundancysize - overhead) / recovery_packet_size);
-      }
+    // Each recovery file has a recovery block at least
+    const u32 fewest = std::max<u32>(recoveryfilecount, 1);
 
-      // recoveryfilecount assigned below.
-      std::string error;
-      bool success = ComputeRecoveryFileCount(&error,
-					      &recoveryfilecount,
-					      recoveryfilescheme,
-					      estimatedrecoveryblockcount,
-					      largestfilesize,
-					      blocksize);
-      if (!success) {
-	serr << error << std::endl;
-	return false;
-      }
-    }
+    std::string error;
+    u64 size = 0;
+    auto computesize = [&](u32 count)
+    {
+      return ComputeRecoveryFilesSize(&error, &size, recoveryfilescheme, recoveryfilecount, count,
+                                      largestfilesize, blocksize, criticalpacketsize);
+    };
 
-    const u64 overhead = recoveryfilecount * overhead_per_recovery_file;
-    if (overhead > redundancysize)
+    // Find the largest count whose files fit, a bit at a time. The size can fall
+    // where a power of 2 spreads the blocks over another file, which this allows
+    // for. For scLimited it can fall elsewhere, and the count come out short.
+    u32 count = 0;
+    for (u32 bit = 65536; bit > 0; bit >>= 1)
     {
-      *recoveryblockcount = 1;  // at least 1
+      if (count + bit > fewest)
+      {
+        if (!computesize(count + bit))
+        {
+          serr << error << std::endl;
+          return false;
+        }
+        if (size > redundancysize)
+          continue;
+      }
+      count += bit;
     }
-    else
+    *recoveryblockcount = std::max(count, fewest);
+
+    if (!computesize(*recoveryblockcount))
     {
-      *recoveryblockcount = (u32)((redundancysize - overhead) / recovery_packet_size);
+      serr << error << std::endl;
+      return false;
+    }
+    if (size > redundancysize)
+    {
+      serr << "WARNING: The PAR2 files will come to " << size << " bytes, which is more than the "
+           << redundancysize << " asked for." << std::endl;
     }
   }
   else
