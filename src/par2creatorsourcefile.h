@@ -43,6 +43,9 @@ public:
   Par2CreatorSourceFile(void);
   ~Par2CreatorSourceFile(void);
 
+  // Create the packets which describe the file, without the hashes of its data.
+  void CreatePackets(const std::string &extrafile, u64 extrafilesize, u64 blocksize, const std::string &basepath, const ErrorLog *errorlog = 0);
+
   // Open the source file and compute the Hashes and CRCs.
   // wholeblocks says there is memory to read a block at a time, so that the
   // hasher can take them. It makes no difference when deferhashcomputation is set.

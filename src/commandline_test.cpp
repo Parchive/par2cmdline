@@ -48,7 +48,8 @@ int test5() {
 							true,
 							0,
 							0,
-							40);
+							40,
+							0);
   if (!success) {
     std::cerr << "ComputeRecoveryBlockCount failed test5.1" << std::endl;
     return 1;
@@ -71,7 +72,8 @@ int test5() {
 							true,
 							0,
 							0,
-							40);
+							40,
+							0);
   if (success) {
     std::cerr << "ComputeRecoveryBlockCount should fail for too many blocks" << std::endl;
     return 1;
@@ -90,7 +92,8 @@ int test5() {
 							true,
 							0,
 							0,
-							40);
+							40,
+							0);
   if (success) {
     std::cerr << "ComputeRecoveryBlockCount should fail for too high a coefficient" << std::endl;
     return 1;
@@ -113,7 +116,8 @@ int test6() {
 							false,
 							1,
 							0,
-							40);
+							40,
+							0);
   if (!success) {
     std::cerr << "ComputeRecoveryBlockCount failed test5.1" << std::endl;
     return 1;
@@ -135,7 +139,8 @@ int test6() {
 							false,
 							5,
 							0,
-							40);
+							40,
+							0);
   if (!success) {
     std::cerr << "ComputeRecoveryBlockCount failed test5.1" << std::endl;
     return 1;
@@ -158,7 +163,8 @@ int test6() {
 							false,
 							1,
 							0,
-							40);
+							40,
+							0);
   if (!success) {
     std::cerr << "ComputeRecoveryBlockCount failed test5.1" << std::endl;
     return 1;
@@ -174,21 +180,20 @@ int test6() {
 
 // ComputeRecoveryBlockCount
 // redundnacysize > 0
-int test7_helper(int sourcefilecount, // not used by ComputeRecoveryBlockCount!
+int test7_helper(int sourcefilecount,
 		 int sourceblockcount,
 		 int blocksize,
 		 int redundancysize,
-		 int recoveryfilecount)
+		 Scheme recoveryfilescheme,
+		 int recoveryfilecount,
+		 int largestfileblocks = 1)
 {
-  // overhead from packet headers, formatting, etc.
-  // fixed: main packet header, main packet contents
-  const int overhead_fixed = 76;
+  // main packet
+  u64 criticalpacketsize = 76;
   // per source file: main packet contents, file desc, file slices header
-  const int overhead_persourcefile = 236; // 216 + filename length
+  criticalpacketsize += sourcefilecount * 236; // 216 + filename length
   // per source block: file slices contents
-  const int overhead_persourceblock = 20;
-  // per recovery bloc: recovery block header
-  const int overhead_perrecoveryblock = 68;
+  criticalpacketsize += sourceblockcount * 20;
 
   u32 recoveryblockcount;
   bool success = CommandLine::ComputeRecoveryBlockCount(std::cerr,
@@ -196,31 +201,44 @@ int test7_helper(int sourcefilecount, // not used by ComputeRecoveryBlockCount!
 							sourceblockcount,
 							blocksize,
 							0,
-							scUniform,
+							recoveryfilescheme,
 							recoveryfilecount,
 							false,
 							0,
 							redundancysize,
-							blocksize);
+							(u64)largestfileblocks * blocksize,
+							criticalpacketsize);
   if (!success) {
-    std::cerr << "ComputeRecoveryBlockCount failed test5.1" << std::endl;
+    std::cerr << "ComputeRecoveryBlockCount failed test7.1" << std::endl;
     return 1;
   }
 
-  int usage_per_recoveryfile = overhead_fixed
-    + sourcefilecount * overhead_persourcefile
-    + sourceblockcount * overhead_persourceblock;
-  int usage = recoveryfilecount * usage_per_recoveryfile
-    + recoveryblockcount * (overhead_perrecoveryblock + blocksize);
-  if (usage <= redundancysize - (overhead_perrecoveryblock + blocksize) ||
-      usage > redundancysize) {
+  // The largest count whose files fit
+  u32 expected = 0;
+  for (u32 count = std::max(recoveryfilecount, 1); (u64)count * blocksize <= (u64)redundancysize; count++) {
+    u64 usage;
+    if (!ComputeRecoveryFilesSize(0,
+				  &usage,
+				  recoveryfilescheme,
+				  recoveryfilecount,
+				  count,
+				  (u64)largestfileblocks * blocksize,
+				  blocksize,
+				  criticalpacketsize)) {
+      std::cerr << "ComputeRecoveryFilesSize failed test7.2" << std::endl;
+      return 1;
+    }
+    if (usage <= (u64)redundancysize)
+      expected = count;
+  }
+  if (recoveryblockcount != expected) {
     std::cerr << "ComputeRecoveryBlockCount " << redundancysize << " data limit" << std::endl;
-    std::cerr << "   but usage was " << usage << " with " << recoveryblockcount << " blocks" << std::endl;
+    std::cerr << "   but it returned " << recoveryblockcount << " blocks and not " << expected << std::endl;
     std::cerr << "        sourcefilecount=" << sourcefilecount << std::endl;
     std::cerr << "        sourceblockcount=" << sourceblockcount << std::endl;
     std::cerr << "        blocksize=" << blocksize << std::endl;
     std::cerr << "        recoveryfilecount=" << recoveryfilecount << std::endl;
-    return 2;
+    return 1;
   }
 
   return 0;
@@ -233,29 +251,29 @@ int test7() {
   // CD is 10 files, 600 source blocks, 1MB block size
   // Redundancys is 40MB in 5 files.
 
-  //sourcefilecount, sourceblockcount, blocksize, redundancysize, recoveryfilecount
-  if (test7_helper(10, 600, 1024*1024, 40*1024*1024, 5))
+  //sourcefilecount, sourceblockcount, blocksize, redundancysize, recoveryfilescheme, recoveryfilecount
+  if (test7_helper(10, 600, 1024*1024, 40*1024*1024, scUniform, 5))
     return 1;
 
-  if (test7_helper( 1, 600, 1024*1024, 40*1024*1024, 5))
+  if (test7_helper( 1, 600, 1024*1024, 40*1024*1024, scUniform, 5))
     return 1;
 
-  if (test7_helper(10,  60, 1024*1024, 40*1024*1024, 5))
+  if (test7_helper(10,  60, 1024*1024, 40*1024*1024, scUniform, 5))
     return 1;
 
-  if (test7_helper(10, 600,   16*1024, 40*1024*1024, 5))
+  if (test7_helper(10, 600,   16*1024, 40*1024*1024, scUniform, 5))
     return 1;
 
-  if (test7_helper(10, 600, 1024*1024, 10*1024*1024, 5))
+  if (test7_helper(10, 600, 1024*1024, 10*1024*1024, scUniform, 5))
     return 1;
 
-  if (test7_helper(10, 600, 1024*1024, 40*1024*1024, 2))
+  if (test7_helper(10, 600, 1024*1024, 40*1024*1024, scUniform, 2))
     return 1;
 
 
   // DVD is 1 files, 5000 source blocks, 1MB block size
   // Redundancys is 50MB in 5 files.
-  if (test7_helper(1, 5000, 1024*1024, 50*1024*1024, 5) == 1)
+  if (test7_helper(1, 5000, 1024*1024, 50*1024*1024, scUniform, 5))
     return 1;
 
 
@@ -271,7 +289,8 @@ int test7() {
 							false,
 							0,
 							4,  // = redundancysize
-							1024);
+							1024,
+							0);
   if (!success) {
     std::cerr << "ComputeRecoveryBlockCount failed test5.1" << std::endl;
     return 1;
@@ -289,97 +308,30 @@ int test7() {
 
 // ComputeRecoveryBlockCount
 // redundnacysize > 0
-int test8_helper(int sourcefilecount, // not used by ComputeRecoveryBlockCount!
-		 int sourceblockcount,
-		 int blocksize,
-		 int redundancysize)
-{
-  // overhead from packet headers, formatting, etc.
-  // fixed: main packet header, main packet contents
-  const int overhead_fixed = 76;
-  // per source file: main packet contents, file desc, file slices header
-  const int overhead_persourcefile = 236; // 216 + filename length
-  // per source block: file slices contents
-  const int overhead_persourceblock = 20;
-  // per recovery bloc: recovery block header
-  const int overhead_perrecoveryblock = 68;
-
-  u32 recoveryblockcount;
-  bool success = CommandLine::ComputeRecoveryBlockCount(std::cerr,
-							&recoveryblockcount,
-							sourceblockcount,
-							blocksize,
-							0,
-							scVariable,
-							0, // =recoveryfilecount
-							false,
-							0,
-							redundancysize,
-							blocksize);
-  if (!success) {
-    std::cerr << "ComputeRecoveryBlockCount failed test8.1" << std::endl;
-    return 1;
-  }
-
-  u32 recoveryfilecount = 0;
-  success = ComputeRecoveryFileCount(0,
-				     &recoveryfilecount,
-				     scVariable,
-				     recoveryblockcount,
-				     blocksize,
-				     blocksize);
-  if (!success) {
-    std::cerr << "ComputeRecoveryBlockCount failed test8.2" << std::endl;
-    return 1;
-  }
-
-  int usage_per_recoveryfile = overhead_fixed
-    + sourcefilecount * overhead_persourcefile
-    + sourceblockcount * overhead_persourceblock;
-  int usage = recoveryfilecount * usage_per_recoveryfile
-    + recoveryblockcount * (overhead_perrecoveryblock + blocksize);
-  if (usage <= redundancysize - (overhead_perrecoveryblock + blocksize) ||
-      usage > redundancysize) {
-    std::cerr << "ComputeRecoveryBlockCount " << redundancysize << " data limit" << std::endl;
-    std::cerr << "   but usage was " << usage << " with " << recoveryblockcount << " blocks" << std::endl;
-    std::cerr << "        sourcefilecount=" << sourcefilecount << std::endl;
-    std::cerr << "        sourceblockcount=" << sourceblockcount << std::endl;
-    std::cerr << "        blocksize=" << blocksize << std::endl;
-    std::cerr << "        recoveryfilecount=" << recoveryfilecount << std::endl;
-    return 2;
-  }
-
-  return 0;
-}
-
-
-// ComputeRecoveryBlockCount
-// redundnacysize > 0
 // scVariable with number of recovery files undetermined
 int test8() {
-  //sourcefilecount, sourceblockcount, blocksize, redundancysize
-  if (test8_helper(10, 600, 1024*1024, 40*1024*1024))
+  //sourcefilecount, sourceblockcount, blocksize, redundancysize, recoveryfilescheme, recoveryfilecount
+  if (test7_helper(10, 600, 1024*1024, 40*1024*1024, scVariable, 0))
     return 1;
 
-  if (test8_helper( 1, 600, 1024*1024, 40*1024*1024))
+  if (test7_helper( 1, 600, 1024*1024, 40*1024*1024, scVariable, 0))
     return 1;
 
-  if (test8_helper(10,  60, 1024*1024, 40*1024*1024))
+  if (test7_helper(10,  60, 1024*1024, 40*1024*1024, scVariable, 0))
     return 1;
 
-  //
-  // WARNING: THIS TEST USUALLY FAILS BY A SMALL AMOUNT
-  //    The ==1 at the end will make the test fail
-  //     if the function doesn't return any value.
-  //
-  if (test8_helper(10, 600,   16*1024, 40*1024*1024) == 1)
+  if (test7_helper(10, 600,   16*1024, 40*1024*1024, scVariable, 0))
     return 1;
 
-  if (test8_helper(10, 600, 1024*1024, 10*1024*1024))
+  if (test7_helper(10, 600, 1024*1024, 10*1024*1024, scVariable, 0))
     return 1;
 
 
-  if (test8_helper(1, 5000, 1024*1024, 50*1024*1024))
+  if (test7_helper(1, 5000, 1024*1024, 50*1024*1024, scVariable, 0))
+    return 1;
+
+  // 200 blocks in files of 100 at most take less than 199 do
+  if (test7_helper(1, 20000, 1000, 14300000, scLimited, 0, 100))
     return 1;
 
   return 0;
@@ -1147,27 +1099,9 @@ int test10() {
 		    default_sourceblockcount)) {   // recoverycount=sourcecount
     return 1;
   }
-  const int overhead_fixed = 76;
-  // per source file: main packet contents, file desc, file slices header
-  const int overhead_persourcefile = 216 + 12; // 216 + filename length
-  // per source block: file slices contents
-  const int overhead_persourceblock = 20;
-  // per recovery bloc: recovery block header
-  const int overhead_perrecoveryblock = 68;
-  int default_sourcefilecount = 2;
-  int optionr_recoveryfilecount = 4;  // computed commandline, but not returned.
-  int optionr_recoveryblockcount = 8;
-  int usage_per_recoveryfile = overhead_fixed
-    + default_sourcefilecount * overhead_persourcefile
-    + default_sourceblockcount * overhead_persourceblock;
-  int usage = optionr_recoveryfilecount * usage_per_recoveryfile
-    + optionr_recoveryblockcount * (overhead_perrecoveryblock + default_blocksize);
-  if (usage > 1024) {
-    std::cout << "Test10 -rk1 should fail because usage limit was 1024 bytes.  Actual usage was " << usage << std::endl;
-    //return 1;
-  }
+  const u32 optionr_recoveryblockcount = 14;
 
-  if (test10_helper("par2 create -rk1 foo.par2 input1.txt input2.txt",
+  if (test10_helper("par2 create -rk11 foo.par2 input1.txt input2.txt",
 		    default_noiselevel,
 		    default_memorylimit,
 		    default_basepath,
@@ -1182,7 +1116,7 @@ int test10() {
 		    optionr_recoveryblockcount)) {
     return 1;
   }
-  if (test10_helper("par2 create --redundancy-size 1k foo.par2 input1.txt input2.txt",
+  if (test10_helper("par2 create --redundancy-size 11k foo.par2 input1.txt input2.txt",
 		    default_noiselevel,
 		    default_memorylimit,
 		    default_basepath,
@@ -2134,6 +2068,73 @@ int test17() {
   return failed;
 }
 
+// Create a set as the options ask for with recoveryblocks recovery blocks, and
+// return the size of its files, which are deleted
+static u64 test18_size(const CommandLine &commandline, u32 recoveryblocks) {
+  Par2Creator creator(commandline.GetBasePath());
+  creator.SetSourceFiles(commandline.GetExtraFiles());
+  creator.SetBlockSize(commandline.GetBlockSize());
+  creator.SetRecoveryBlockCount(recoveryblocks);
+  creator.SetRecoveryFileScheme(commandline.GetRecoveryFileScheme(), commandline.GetRecoveryFileCount());
+  if (creator.Create(commandline.GetParFilename() + ".par2") != eSuccess)
+    return 0;
+
+  u64 size = 0;
+  std::unique_ptr<std::list<std::string> > files(DiskFile::FindFiles(commandline.GetBasePath(), "test18.*par2", false));
+  for (const std::string &file : *files) {
+    size += DiskFile::GetFileSize(file);
+    remove(file.c_str());
+  }
+  return size;
+}
+
+// The files come to no more than the size asked for, but would with another
+// recovery block
+int test18() {
+  std::vector<std::string> sources;
+  for (int i = 0; i < 40; i++) {
+    sources.push_back("test18_input" + std::to_string(i) + ".data");
+    std::ofstream(sources.back(), std::ofstream::binary) << std::string(i < 4 ? 10000 : 10, (char)('a' + i));
+  }
+
+  int result = 0;
+  const std::vector<std::pair<const char*, u64> > sizes = {{"1k", 1024}, {"200k", 200 * 1024}, {"1m", 1024 * 1024}};
+  for (const char *scheme : {"-v", "-u", "-l", "-n1", "-n5"}) {
+    for (const auto &size : sizes) {
+      std::vector<const char*> argv = {"par2", "create", scheme, "-s100", "--redundancy-size", size.first, "test18.par2"};
+      for (const std::string &source : sources)
+        argv.push_back(source.c_str());
+
+      std::ostringstream sout, serr;
+      CommandLine commandline(sout, serr);
+      if (!commandline.Parse((int)argv.size(), argv.data())) {
+        std::cout << "test18 did not parse " << scheme << " with " << size.first << ": " << serr.str() << std::endl;
+        result = 1;
+        continue;
+      }
+
+      // Only the smallest size is too small for one recovery block in each file
+      const u32 blocks = commandline.GetRecoveryBlockCount();
+      const bool warned = serr.str().find("WARNING") != std::string::npos;
+      const u64 total = test18_size(commandline, blocks);
+      bool good;
+      if (size.second == 1024)
+        good = warned && blocks == std::max<u32>(commandline.GetRecoveryFileCount(), 1);
+      else
+        good = !warned && total > 0 && total <= size.second && test18_size(commandline, blocks + 1) > size.second;
+
+      if (!good) {
+        std::cout << "test18 " << scheme << " with " << size.first << " gave " << blocks << " blocks in " << total << " bytes" << (warned ? " and warned" : "") << std::endl;
+        result = 1;
+      }
+    }
+  }
+
+  for (const std::string &source : sources)
+    remove(source.c_str());
+  return result;
+}
+
 int main() {
   std::cout << "Tests 1 through 4 were moved to libpar2_test." << std::endl;
 
@@ -2189,6 +2190,10 @@ int main() {
   }
   if (test17()) {
     std::cerr << "FAILED: test17" << std::endl;
+    return 1;
+  }
+  if (test18()) {
+    std::cerr << "FAILED: test18" << std::endl;
     return 1;
   }
 

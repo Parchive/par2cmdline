@@ -659,118 +659,167 @@ public:
   u32 count;
 };
 
+// Decide which recovery blocks to place in each recovery file. After those comes
+// an extra file with no recovery blocks.
+static std::vector<FileAllocation> AllocateRecoveryBlocks(Scheme recoveryfilescheme,
+                                                          u32 recoveryfilecount,
+                                                          u32 recoveryblockcount,
+                                                          u32 firstrecoveryblock,
+                                                          u64 largestfilesize,
+                                                          u64 blocksize)
+{
+  std::vector<FileAllocation> fileallocations(recoveryfilecount+1);
+
+  // Decide how many recovery blocks to place in each file
+  u32 exponent = firstrecoveryblock;
+  if (recoveryfilecount > 0)
+  {
+    switch (recoveryfilescheme)
+    {
+    case scUnknown:
+      {
+        assert(false);
+      }
+      break;
+    case scUniform:
+      {
+        // Files will have roughly the same number of recovery blocks each.
+
+        u32 base      = recoveryblockcount / recoveryfilecount;
+        u32 remainder = recoveryblockcount % recoveryfilecount;
+
+        for (u32 filenumber=0; filenumber<recoveryfilecount; filenumber++)
+        {
+          fileallocations[filenumber].exponent = exponent;
+          fileallocations[filenumber].count = (filenumber<remainder) ? base+1 : base;
+          exponent += fileallocations[filenumber].count;
+        }
+      }
+      break;
+
+    case scVariable:
+      {
+        // Files will have recovery blocks allocated in an exponential fashion.
+
+        // Work out how many blocks to place in the smallest file
+        u32 lowblockcount = 1;
+        u32 maxrecoveryblocks = (1 << recoveryfilecount) - 1;
+        while (maxrecoveryblocks < recoveryblockcount)
+        {
+          lowblockcount <<= 1;
+          maxrecoveryblocks <<= 1;
+        }
+
+        // Allocate the blocks.
+        u32 blocks = recoveryblockcount;
+        for (u32 filenumber=0; filenumber<recoveryfilecount; filenumber++)
+        {
+          u32 number = std::min(lowblockcount, blocks);
+          fileallocations[filenumber].exponent = exponent;
+          fileallocations[filenumber].count = number;
+          exponent += number;
+          blocks -= number;
+          lowblockcount <<= 1;
+        }
+      }
+      break;
+
+    case scLimited:
+      {
+        // Files will be allocated in an exponential fashion but the
+        // Maximum file size will be limited.
+
+        u32 largest = (u32)((largestfilesize + blocksize-1) / blocksize);
+        u32 filenumber = recoveryfilecount;
+        u32 blocks = recoveryblockcount;
+
+        exponent = firstrecoveryblock + recoveryblockcount;
+
+        // Allocate uniformly at the top
+        while (blocks >= 2*largest && filenumber > 0)
+        {
+          filenumber--;
+          exponent -= largest;
+          blocks -= largest;
+
+          fileallocations[filenumber].exponent = exponent;
+          fileallocations[filenumber].count = largest;
+        }
+        assert(blocks > 0 && filenumber > 0);
+
+        exponent = firstrecoveryblock;
+        u32 count = 1;
+        u32 files = filenumber;
+
+        // Allocate exponentially at the bottom
+        for (filenumber=0; filenumber<files; filenumber++)
+        {
+          u32 number = std::min(count, blocks);
+          fileallocations[filenumber].exponent = exponent;
+          fileallocations[filenumber].count = number;
+
+          exponent += number;
+          blocks -= number;
+          count <<= 1;
+        }
+      }
+      break;
+    }
+  }
+
+  // There will be an extra file with no recovery blocks.
+  fileallocations[recoveryfilecount].exponent = exponent;
+  fileallocations[recoveryfilecount].count = 0;
+
+  return fileallocations;
+}
+
+// How many copies of each critical packet go in a file with this many recovery blocks
+static u32 CriticalPacketCopies(u32 recoveryblockcount)
+{
+  u32 copies = 1;
+  while (recoveryblockcount >>= 1)
+    copies++;
+  return copies;
+}
+
+bool ComputeRecoveryFilesSize(std::string *error,
+                              u64 *size,
+                              Scheme recoveryfilescheme,
+                              u32 recoveryfilecount,
+                              u32 recoveryblockcount,
+                              u64 largestfilesize,
+                              u64 blocksize,
+                              u64 criticalpacketsize)
+{
+  if (!ComputeRecoveryFileCount(error, &recoveryfilecount, recoveryfilescheme, recoveryblockcount, largestfilesize, blocksize))
+    return false;
+
+  // Each file has one creator packet, whatever else is in it
+  CreatorPacket creatorpacket;
+  creatorpacket.Create(MD5Hash(), *NewMD5Stream(Backends()));
+
+  *size = recoveryblockcount * (sizeof(RECOVERYBLOCKPACKET) + blocksize);
+  for (const FileAllocation &file : AllocateRecoveryBlocks(recoveryfilescheme, recoveryfilecount, recoveryblockcount, 0, largestfilesize, blocksize))
+    *size += CriticalPacketCopies(file.count) * criticalpacketsize + creatorpacket.PacketLength();
+
+  return true;
+}
+
 // Create all of the output files and allocate all packets to appropriate file offsets.
 bool Par2SetCreator::InitialiseOutputFiles(void)
 {
   // Allocate the recovery packets
   recoverypackets.resize(recoveryblockcount);
 
-  // Choose filenames and decide which recovery blocks to place in each file
-  std::vector<FileAllocation> fileallocations;
-  fileallocations.resize(recoveryfilecount+1); // One extra file with no recovery blocks
+  // Decide which recovery blocks to place in each file, and choose filenames
+  std::vector<FileAllocation> fileallocations = AllocateRecoveryBlocks(recoveryfilescheme,
+                                                                       recoveryfilecount,
+                                                                       recoveryblockcount,
+                                                                       firstrecoveryblock,
+                                                                       largestfilesize,
+                                                                       blocksize);
   {
-    // Decide how many recovery blocks to place in each file
-    u32 exponent = firstrecoveryblock;
-    if (recoveryfilecount > 0)
-    {
-      switch (recoveryfilescheme)
-      {
-      case scUnknown:
-        {
-          assert(false);
-          return false;
-        }
-        break;
-      case scUniform:
-        {
-          // Files will have roughly the same number of recovery blocks each.
-
-          u32 base      = recoveryblockcount / recoveryfilecount;
-          u32 remainder = recoveryblockcount % recoveryfilecount;
-
-          for (u32 filenumber=0; filenumber<recoveryfilecount; filenumber++)
-          {
-            fileallocations[filenumber].exponent = exponent;
-            fileallocations[filenumber].count = (filenumber<remainder) ? base+1 : base;
-            exponent += fileallocations[filenumber].count;
-          }
-        }
-        break;
-
-      case scVariable:
-        {
-          // Files will have recovery blocks allocated in an exponential fashion.
-
-          // Work out how many blocks to place in the smallest file
-          u32 lowblockcount = 1;
-          u32 maxrecoveryblocks = (1 << recoveryfilecount) - 1;
-          while (maxrecoveryblocks < recoveryblockcount)
-          {
-            lowblockcount <<= 1;
-            maxrecoveryblocks <<= 1;
-          }
-
-          // Allocate the blocks.
-          u32 blocks = recoveryblockcount;
-          for (u32 filenumber=0; filenumber<recoveryfilecount; filenumber++)
-          {
-            u32 number = std::min(lowblockcount, blocks);
-            fileallocations[filenumber].exponent = exponent;
-            fileallocations[filenumber].count = number;
-            exponent += number;
-            blocks -= number;
-            lowblockcount <<= 1;
-          }
-        }
-        break;
-
-      case scLimited:
-        {
-          // Files will be allocated in an exponential fashion but the
-          // Maximum file size will be limited.
-
-          u32 largest = (u32)((largestfilesize + blocksize-1) / blocksize);
-          u32 filenumber = recoveryfilecount;
-          u32 blocks = recoveryblockcount;
-
-          exponent = firstrecoveryblock + recoveryblockcount;
-
-          // Allocate uniformly at the top
-          while (blocks >= 2*largest && filenumber > 0)
-          {
-            filenumber--;
-            exponent -= largest;
-            blocks -= largest;
-
-            fileallocations[filenumber].exponent = exponent;
-            fileallocations[filenumber].count = largest;
-          }
-          assert(blocks > 0 && filenumber > 0);
-
-          exponent = firstrecoveryblock;
-          u32 count = 1;
-          u32 files = filenumber;
-
-          // Allocate exponentially at the bottom
-          for (filenumber=0; filenumber<files; filenumber++)
-          {
-            u32 number = std::min(count, blocks);
-            fileallocations[filenumber].exponent = exponent;
-            fileallocations[filenumber].count = number;
-
-            exponent += number;
-            blocks -= number;
-            count <<= 1;
-          }
-        }
-        break;
-      }
-    }
-
-     // There will be an extra file with no recovery blocks.
-    fileallocations[recoveryfilecount].exponent = exponent;
-    fileallocations[recoveryfilecount].count = 0;
-
     // Determine digit widths for recovery filenames
     u32 digitsLow = 1, digitsCount = 1;
     {
@@ -868,12 +917,7 @@ bool Par2SetCreator::InitialiseOutputFiles(void)
         }
         else
         {
-          // How many copies of each critical packet
-          u32 copies = 0;
-          for (u32 t=count; t>0; t>>=1)
-          {
-            copies++;
-          }
+          const u32 copies = CriticalPacketCopies(count);
 
           // Get ready to iterate through the critical packets
           u64 packetCount = 0;

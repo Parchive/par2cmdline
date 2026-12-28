@@ -52,15 +52,13 @@ Par2CreatorSourceFile::~Par2CreatorSourceFile(void)
   delete diskfile;
 }
 
-// Open the source file, compute the MD5 Hash of the whole file and the first
-// 16k of the file, and then compute the FileId and store the results
-// in a file description packet and a file verification packet.
-
-bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bool deferhashcomputation, bool wholeblocks, const std::string &basepath, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled, ErrorLog *errorlog)
+// Create the packets which describe the file, whose length is known before it is
+// read. What depends on the data is filled in later.
+void Par2CreatorSourceFile::CreatePackets(const std::string &extrafile, u64 extrafilesize, u64 blocksize, const std::string &basepath, const ErrorLog *errorlog)
 {
   // Get the filename and filesize
   diskfilename = extrafile;
-  filesize = DiskFile::GetFileSize(extrafile);
+  filesize = extrafilesize;
 
   // Work out how many blocks the file will be sliced into
   blockcount = (u32)((filesize + blocksize-1) / blocksize);
@@ -87,6 +85,15 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
       unicodefilenamepacket = 0;
     }
   }
+}
+
+// Open the source file, compute the MD5 Hash of the whole file and the first
+// 16k of the file, and then compute the FileId and store the results
+// in a file description packet and a file verification packet.
+
+bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bool deferhashcomputation, bool wholeblocks, const std::string &basepath, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled, ErrorLog *errorlog)
+{
+  CreatePackets(extrafile, DiskFile::GetFileSize(extrafile), blocksize, basepath, errorlog);
 
   // Create the diskfile object
   diskfile  = new DiskFile(errorlog);

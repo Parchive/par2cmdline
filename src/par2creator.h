@@ -237,6 +237,17 @@ bool ComputeRecoveryFileCount(std::string *error,
 			      u64 largestfilesize,
 			      u64 blocksize);
 
+// Work out the total size of the PAR2 files which hold this many recovery blocks,
+// when one copy of the critical packets comes to criticalpacketsize.
+bool ComputeRecoveryFilesSize(std::string *error,
+			      u64 *size,
+			      Scheme recoveryfilescheme,
+			      u32 recoveryfilecount,
+			      u32 recoveryblockcount,
+			      u64 largestfilesize,
+			      u64 blocksize,
+			      u64 criticalpacketsize);
+
 // Work out the block size which divides files of these sizes into blockcount
 // blocks, or as near to that as a multiple of 4 allows.
 bool ComputeBlockSizeFromCount(std::string *error,
