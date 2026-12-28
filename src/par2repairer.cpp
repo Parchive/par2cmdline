@@ -2460,6 +2460,7 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
     const u32 blocks = std::min(bufferblocks, blockcount - first);
     const size_t buffer = scanbuffers.Take();
     bool read = false;
+    bool checkhere = false;
 
     // The buffer is the pool's to give back once its check has been submitted
     try
@@ -2469,11 +2470,14 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
 
       read = readblocks(scanbuffers.At(buffer), first, blocks);
 
-      if (read)
-      {
-        held[buffer] = {first, blocks};
+      held[buffer] = {first, blocks};
+
+      // With nothing left to read, or no buffer to read into, this thread
+      // checks the buffer itself
+      checkhere = first + blocks == blockcount || !scanbuffers.Available();
+
+      if (read && !checkhere)
         blockpool->Submit(checks[buffer], buffer, buffer + 1, checkbuffer);
-      }
     }
     catch (...)
     {
@@ -2486,6 +2490,9 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
       scanbuffers.Give(buffer);
       return false;
     }
+
+    if (checkhere)
+      checkbuffer(buffer);
   }
 
   for (TaskPool::Batch &check : checks)

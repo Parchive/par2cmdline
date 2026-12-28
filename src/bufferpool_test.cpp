@@ -55,9 +55,15 @@ int test1() {
     }
   }
 
+  if (pool.Available())
+  {
+    std::cerr << "test1: a buffer was left in a pool with every one of them taken" << std::endl;
+    return 1;
+  }
+
   pool.Give(*taken.begin());
 
-  if (pool.Take() != *taken.begin())
+  if (!pool.Available() || pool.Take() != *taken.begin())
   {
     std::cerr << "test1: the buffer which was given back could not be taken" << std::endl;
     return 1;
