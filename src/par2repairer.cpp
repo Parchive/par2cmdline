@@ -2452,12 +2452,20 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
     }
   } drain{*blockpool, checks};
 
+  // Files take turns to be read, other than one read in one go. The MD5 of a
+  // whole file is computed by the thread reading it, so none of them wait when
+  // it is wanted
+  std::unique_lock<std::mutex> turn(readturn, std::defer_lock);
+  if (!fullhash && blockcount > bufferblocks)
+    turn.lock();
+
   for (u32 first = 0; first < blockcount; first += bufferblocks)
   {
     if (IsCancelled())
       return false;
 
     const u32 blocks = std::min(bufferblocks, blockcount - first);
+    const bool last = first + blocks == blockcount;
     const size_t buffer = scanbuffers.Take();
     bool read = false;
     bool checkhere = false;
@@ -2474,7 +2482,7 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
 
       // With nothing left to read, or no buffer to read into, this thread
       // checks the buffer itself
-      checkhere = first + blocks == blockcount || !scanbuffers.Available();
+      checkhere = last || !scanbuffers.Available();
 
       if (read && !checkhere)
         blockpool->Submit(checks[buffer], buffer, buffer + 1, checkbuffer);
@@ -2490,6 +2498,9 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
       scanbuffers.Give(buffer);
       return false;
     }
+
+    if (last && turn.owns_lock())
+      turn.unlock();
 
     if (checkhere)
       checkbuffer(buffer);

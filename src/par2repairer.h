@@ -394,6 +394,10 @@ protected:
   std::unique_ptr<TaskPool> blockpool;
   BufferPool                scanbuffers;
 
+  // Held by the file being read, so that the disk is not sought back and forth
+  // between the files being scanned at once
+  std::mutex                readturn;
+
   bool                      skipdata;                // Should we skip data whilst scanning
   u64                       skipleaway;              // The leaway +/- we should allow whilst scanning
   bool                      fullhash;                // Should the whole of each file be hashed too
