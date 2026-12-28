@@ -116,17 +116,19 @@ public:
     {
       std::lock_guard<std::mutex> lock(mutex);
 
+      batch.error = std::exception_ptr();
+
+      if (last <= first)
+        return;
+
+      // A batch which could not be queued has nothing to wait for
+      queue.push_back(&batch);
+
       batch.fn = &fn;
       batch.call = &Invoke<Fn>;
       batch.next = first;
       batch.end = last;
-      batch.remaining = last > first ? last - first : 0;
-      batch.error = std::exception_ptr();
-
-      if (batch.remaining == 0)
-        return;
-
-      queue.push_back(&batch);
+      batch.remaining = last - first;
     }
 
     haswork.notify_all();
