@@ -170,7 +170,7 @@ bool PacketReader::FindWindow(void)
       const u64 threads = settings.pool ? std::min<u64>(settings.pool->ThreadCount(), PACKET_WINDOW_THREADS) : 0;
       windowbytes = std::min<u64>(settings.budget > buffersize ? settings.budget - buffersize : 0,
                                   std::max<u64>(PACKET_WINDOW_MIN_SLOT, found.header.length)
-                                  * threads * SCAN_BATCH_PER_THREAD);
+                                  * threads * PACKET_WINDOW_PER_THREAD);
     }
     else if (found.End() - window.front().offset > windowbytes)
     {

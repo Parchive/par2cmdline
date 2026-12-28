@@ -186,8 +186,9 @@ typedef unsigned int     size_t;
 #define MAX_CHUNK_SIZE 32*1048576 // too large chunks are likely detrimental to performance; set to 0 to disable
 #define MAX_REPAIR_REGIONS 64 // the most regions a repair of damaged ranges is cut into
 #define MAX_SOURCE_BLOCKS 32768 // the most blocks PAR2 allows the recoverable files of a set between them
-#define SCAN_BATCH_PER_THREAD 2 // blocks in a batch for each thread checking it, so one which finishes early has more to take
+#define SCAN_BUFFER_SIZE 1048576 // how much of a file being scanned is read at a time, in whole blocks of at least one
 #define PACKET_WINDOW_THREADS 8 // the most threads a window of PAR2 packets read in one go is sized for
+#define PACKET_WINDOW_PER_THREAD 2 // packets in a window for each thread checking it, so one which finishes early has more to take
 #define PACKET_WINDOW_PACKETS 1024 // the most PAR2 packets in a window
 #define PACKET_WINDOW_MIN_SLOT 1048576 // the least room a window gives each packet it is sized for
 

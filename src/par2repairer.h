@@ -389,11 +389,10 @@ protected:
   u32 filethreads;             // Number of files to read at once
   size_t scanmemorylimit;      // Memory the buffers a scan reads into may use
 
-  // The threads which check the blocks of every file being read, the buffers
-  // those files read into, and how many files are being read at the moment
+  // The threads which check the blocks of every file being read, and the
+  // buffers those files read into
   std::unique_ptr<TaskPool> blockpool;
   BufferPool                scanbuffers;
-  std::atomic<u32>          activereaders;
 
   bool                      skipdata;                // Should we skip data whilst scanning
   u64                       skipleaway;              // The leaway +/- we should allow whilst scanning

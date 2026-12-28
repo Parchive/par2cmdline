@@ -64,7 +64,6 @@ Par2Repairer::Par2Repairer(const Backends &backends)
 , filethreads(_FILE_THREADS)
 , scanmemorylimit(0)
 , blockpool()
-, activereaders(0)
 , setid()
 , totaldatasize(0)
 , recoverypacketmap()
@@ -2318,33 +2317,18 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
 
   // A single thread gains nothing from checking the blocks up front, and a
   // damaged file would then be read a second time by the scan below
-  if (!blockpool || blockpool->ThreadCount() < 2
-      || scanbuffers.Count() < 2 || scanbuffers.Size() < blocksize)
+  if (!blockpool || blockpool->ThreadCount() < 2 || scanbuffers.Size() < blocksize)
     return false;
 
   matched.assign(blockcount, 0);
 
-  // The files being scanned at once share the pool's threads and the buffers
-  // they read into, so a file left scanning on its own reads as far ahead as
-  // the whole pool can keep up with
-  struct ActiveReader
-  {
-    explicit ActiveReader(std::atomic<u32> &count) : count(count) {++count;}
-    ~ActiveReader(void) {--count;}
-    std::atomic<u32> &count;
-  } active(activereaders);
-
   FileHasher filehasher(backends, fullhash);
 
-  const size_t slots = scanbuffers.Count();
-  const u32    batchblocks = (u32)(scanbuffers.Size() / blocksize);
+  const u32 bufferblocks = (u32)(scanbuffers.Size() / blocksize);
 
-  std::unique_ptr<TaskPool::Batch[]> batches(new TaskPool::Batch[slots]);
-
-  // The blocks of a batch are next to each other, so they are read in one go.
   // Only the last block of a file can be short, and its entry covers it padded
   // out to the full block size with zeroes
-  auto readbatch = [&](char *into, const u32 first, const u32 blocks)
+  auto readblocks = [&](char *into, const u32 first, const u32 blocks)
   {
     const u64 offset = static_cast<u64>(first) * blocksize;
     const size_t span = static_cast<size_t>(blocks) * blocksize;
@@ -2365,10 +2349,10 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
   // packet is handed to the hasher as it stands
   static_assert(sizeof(FILEVERIFICATIONENTRY) == 20, "a verification entry is a block hash");
 
-  // A hasher belongs to one thread at a time, and the blocks of a batch go to
-  // whichever of the pool's threads and the threads waiting on it take them, so
-  // a block is checked with one taken for it and given back afterwards. There is
-  // one for every thread which could be checking this file at once
+  // A hasher belongs to one thread at a time, and a buffer goes to whichever of
+  // the pool's threads and the threads waiting on it takes it, so its blocks are
+  // checked with one taken for them and given back afterwards. There is one for
+  // every thread which could be checking this file at once
   std::vector<std::unique_ptr<Hasher> > hashers;
   std::vector<Hasher*>                  idle;
   std::mutex                            idlemutex;
@@ -2412,147 +2396,84 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
     Hasher               *hasher;
   };
 
-  // One block goes in a submission, because that is how the pool hands them
-  // out. Filling the lanes of a hasher which takes several at once means having
-  // it hand out a range of them instead
-  auto checkblock = [&](const char *from, const u32 first, const u32 block)
+  // The blocks each buffer holds while this file has it
+  struct Held
   {
-    const u64 length = std::min(blocksize, filesize - static_cast<u64>(block) * blocksize);
-    const char *data = &from[static_cast<size_t>(block - first) * blocksize];
+    u32 first;
+    u32 blocks;
+  };
+  std::vector<Held> held(scanbuffers.Count());
 
-    char result = 0;
-
+  // Checks the blocks in a buffer, and gives the buffer back
+  auto checkbuffer = [&](const size_t buffer)
+  {
+    struct Return
     {
-      Borrowed borrowed(idle, idlemutex);
+      BufferPool  &pool;
+      const size_t buffer;
+      ~Return(void) {pool.Give(buffer);}
+    } giveback{scanbuffers, buffer};
 
-      borrowed.hasher->CheckBlocks(data, 1, 0, verificationpacket->VerificationEntry(block), &result);
+    Borrowed borrowed(idle, idlemutex);
+
+    const char *data = scanbuffers.At(buffer);
+    const u32 end = held[buffer].first + held[buffer].blocks;
+
+    for (u32 block = held[buffer].first; block < end; ++block, data += blocksize)
+    {
+      borrowed.hasher->CheckBlocks(data, 1, 0, verificationpacket->VerificationEntry(block), &matched[block]);
+
+      if (matched[block])
+        progress.Add(std::min(blocksize, filesize - static_cast<u64>(block) * blocksize));
     }
-
-    if (!result)
-      return;
-
-    matched[block] = 1;
-
-    progress.Add(length);
   };
 
-  // What each batch which has been given to the pool is checking. The pool
-  // takes its blocks one at a time, alongside the blocks of every other file
-  // being scanned.
-  struct Slot
-  {
-    decltype(&checkblock) check;
-    BufferPool           *buffers;
-    size_t                held;   // the buffer it read into
-    u32                   first;
+  // The check of each buffer, which has to finish before what it uses goes
+  // away, whichever way the scan is left
+  std::vector<TaskPool::Batch> checks(scanbuffers.Count());
 
-    void operator()(const size_t block) const
-      {(*check)(buffers->At(held), first, (u32)block);}
-  };
-
-  std::vector<Slot> slot(slots);
-  for (size_t s = 0; s < slots; ++s)
-  {
-    slot[s].check = &checkblock;
-    slot[s].buffers = &scanbuffers;
-  }
-
-  bool readfailed = false;
-  u32  nextblock = 0;
-
-  size_t next = 0;         // the slot the next batch is given
-  size_t oldest = 0;       // the slot of the batch which has been out longest
-  size_t outstanding = 0;
-
-  // Waits for the batch which has been with the pool longest, helping to check
-  // it, and gives back the buffer it was reading from
-  const std::function<void(void)> retire = [&]()
-  {
-    blockpool->Wait(batches[oldest]);
-    scanbuffers.Give(slot[oldest].held);
-
-    oldest = (oldest + 1) % slots;
-    --outstanding;
-  };
-
-  // The pool has to be finished with every batch before the buffers and the
-  // state the batches point at go away, whichever way the scan is left. This
-  // is declared last so that it runs before any of them.
   struct Drain
   {
-    const std::function<void(void)> *retire;
-    const size_t                    *outstanding;
+    TaskPool                     &pool;
+    std::vector<TaskPool::Batch> &checks;
 
     ~Drain(void)
     {
-      while (*outstanding > 0)
+      for (TaskPool::Batch &check : checks)
       {
         try
         {
-          (*retire)();
+          pool.Wait(check);
         }
         catch (...)
         {
-          // A batch which failed still has to be waited for, and the buffer
-          // it was reading into still has to be given back
         }
       }
     }
-  } drain{&retire, &outstanding};
+  } drain{*blockpool, checks};
 
-  while (nextblock < blockcount)
+  for (u32 first = 0; first < blockcount; first += bufferblocks)
   {
     if (IsCancelled())
       return false;
 
-    // A file keeps to its share of the buffers while others are being read,
-    // and takes back the oldest of its own rather than waiting on them
-    const size_t share = std::max<size_t>(2, slots / std::max(1u, activereaders.load()));
+    const u32 blocks = std::min(bufferblocks, blockcount - first);
+    const size_t buffer = scanbuffers.Take();
+    bool read = false;
 
-    size_t buffer = 0;
-
-    for (;;)
-    {
-      // Over its share, this file takes back one of its own before it may
-      // read any further ahead
-      if (outstanding >= share)
-      {
-        retire();
-        continue;
-      }
-
-      if (scanbuffers.TryTake(buffer))
-        break;
-
-      // Every buffer is with another file. Waiting for this file's own oldest
-      // batch keeps it from waiting on the files it is sharing them with,
-      // which it has to do only when it has no batch of its own to take back
-      if (0 == outstanding)
-      {
-        buffer = scanbuffers.Take();
-        break;
-      }
-
-      retire();
-    }
-
-    const u32 blocks = std::min(batchblocks, blockcount - nextblock);
-
-    slot[next].held = buffer;
-    slot[next].first = nextblock;
-
-    // The buffer is the pool's to give back only once the batch reading into
-    // it has been submitted
+    // The buffer is the pool's to give back once its check has been submitted
     try
     {
-      if (!readbatch(scanbuffers.At(buffer), nextblock, blocks))
-      {
-        scanbuffers.Give(buffer);
-        readfailed = true;
-        break;
-      }
+      // The check which last gave this buffer back may still be finishing
+      blockpool->Wait(checks[buffer]);
 
-      blockpool->Submit(batches[next], nextblock, nextblock + blocks, slot[next]);
+      read = readblocks(scanbuffers.At(buffer), first, blocks);
+
+      if (read)
+      {
+        held[buffer] = {first, blocks};
+        blockpool->Submit(checks[buffer], buffer, buffer + 1, checkbuffer);
+      }
     }
     catch (...)
     {
@@ -2560,16 +2481,15 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
       throw;
     }
 
-    next = (next + 1) % slots;
-    ++outstanding;
-    nextblock += blocks;
+    if (!read)
+    {
+      scanbuffers.Give(buffer);
+      return false;
+    }
   }
 
-  while (outstanding > 0)
-    retire();
-
-  if (readfailed)
-    return false;
+  for (TaskPool::Batch &check : checks)
+    blockpool->Wait(check);
 
   filehasher.GetHashes(filesize, hashfull, hash16k);
 
@@ -3593,13 +3513,13 @@ u32 Par2Repairer::RecoveryBlocksNeeded(void) const
   return needed;
 }
 
-// The files being read take the buffers they read into from these, which
-// between them hold two batches for each of the filecount files which may be
-// read at once. A batch is a whole number of blocks: SCAN_BATCH_PER_THREAD of
-// them for every thread which will check it, fewer where the buffers would
-// take more than the memory limit between them, and never fewer than one each.
-// The buffers are given up before a repair allocates the ones it works
-// through, so the two never hold that memory at the same time.
+// The files being read take the buffers they read into from these: one for each
+// thread which checks blocks and one for each of the filecount files which may
+// be read at once, fewer where they would take more than the memory limit
+// between them, and never fewer than two. A buffer is a whole number of blocks:
+// as many as fit in SCAN_BUFFER_SIZE, and never fewer than one. The buffers are
+// given up before a repair allocates the ones it works through, so the two
+// never hold that memory at the same time.
 void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
 {
   // The blocks of a file are only checked where they are expected to be when
@@ -3611,18 +3531,19 @@ void Par2Repairer::ResetScanBuffers(const size_t filecount, const u64 filesize)
     return;
   }
 
-  const u32 readers = FileThreads(filecount);
-  const u32 workers = std::max(1u, totalthreads / readers);
-
-  size_t affordable = std::max<size_t>(1, scanmemorylimit / (2 * readers) / (size_t)blocksize);
+  u64 blocks = std::max<u64>(1, std::min<u64>(SCAN_BUFFER_SIZE, scanmemorylimit / 2) / blocksize);
+  u64 count = std::min<u64>((u64)totalthreads + FileThreads(filecount),
+                            std::max<u64>(2, scanmemorylimit / (blocks * blocksize)));
 
   // A file needs no more than its own blocks
   if (filesize > 0)
-    affordable = std::min<size_t>(affordable, (size_t)((filesize + blocksize - 1) / blocksize));
+  {
+    const u64 fileblocks = (filesize + blocksize - 1) / blocksize;
+    blocks = std::min(blocks, fileblocks);
+    count = std::min(count, (fileblocks + blocks - 1) / blocks);
+  }
 
-  const u32 blocksperbatch = (u32)std::min<size_t>((size_t)workers * SCAN_BATCH_PER_THREAD, affordable);
-
-  scanbuffers.Reset(2 * readers, (size_t)blocksperbatch * (size_t)blocksize);
+  scanbuffers.Reset((size_t)count, (size_t)blocks * (size_t)blocksize);
 }
 
 // Every file being read shares these threads to check its blocks and packets with
