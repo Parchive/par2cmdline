@@ -185,7 +185,8 @@ int test7_helper(int sourcefilecount,
 		 int blocksize,
 		 int redundancysize,
 		 Scheme recoveryfilescheme,
-		 int recoveryfilecount)
+		 int recoveryfilecount,
+		 int largestfileblocks = 1)
 {
   // main packet
   u64 criticalpacketsize = 76;
@@ -205,31 +206,34 @@ int test7_helper(int sourcefilecount,
 							false,
 							0,
 							redundancysize,
-							blocksize,
+							(u64)largestfileblocks * blocksize,
 							criticalpacketsize);
   if (!success) {
     std::cerr << "ComputeRecoveryBlockCount failed test7.1" << std::endl;
     return 1;
   }
 
-  // The files fit, and would not with another recovery block
-  u64 usage[2];
-  for (u32 extra = 0; extra < 2; extra++) {
+  // The largest count whose files fit
+  u32 expected = 0;
+  for (u32 count = std::max(recoveryfilecount, 1); (u64)count * blocksize <= (u64)redundancysize; count++) {
+    u64 usage;
     if (!ComputeRecoveryFilesSize(0,
-				  &usage[extra],
+				  &usage,
 				  recoveryfilescheme,
 				  recoveryfilecount,
-				  recoveryblockcount + extra,
-				  blocksize,
+				  count,
+				  (u64)largestfileblocks * blocksize,
 				  blocksize,
 				  criticalpacketsize)) {
       std::cerr << "ComputeRecoveryFilesSize failed test7.2" << std::endl;
       return 1;
     }
+    if (usage <= (u64)redundancysize)
+      expected = count;
   }
-  if (usage[0] > (u64)redundancysize || usage[1] <= (u64)redundancysize) {
+  if (recoveryblockcount != expected) {
     std::cerr << "ComputeRecoveryBlockCount " << redundancysize << " data limit" << std::endl;
-    std::cerr << "   but usage was " << usage[0] << " with " << recoveryblockcount << " blocks" << std::endl;
+    std::cerr << "   but it returned " << recoveryblockcount << " blocks and not " << expected << std::endl;
     std::cerr << "        sourcefilecount=" << sourcefilecount << std::endl;
     std::cerr << "        sourceblockcount=" << sourceblockcount << std::endl;
     std::cerr << "        blocksize=" << blocksize << std::endl;
@@ -324,6 +328,10 @@ int test8() {
 
 
   if (test7_helper(1, 5000, 1024*1024, 50*1024*1024, scVariable, 0))
+    return 1;
+
+  // 200 blocks in files of 100 at most take less than 199 do
+  if (test7_helper(1, 20000, 1000, 14300000, scLimited, 0, 100))
     return 1;
 
   return 0;

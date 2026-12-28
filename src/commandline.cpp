@@ -1311,24 +1311,30 @@ bool CommandLine::ComputeRecoveryBlockCount(std::ostream &serr,
                                       largestfilesize, blocksize, criticalpacketsize);
     };
 
-    // Find the largest count whose files fit, a bit at a time. The size can fall
-    // where a power of 2 spreads the blocks over another file, which this allows
-    // for. For scLimited it can fall elsewhere, and the count come out short.
-    u32 count = 0;
-    for (u32 bit = 65536; bit > 0; bit >>= 1)
+    // The largest count below limit, a number of steps on from count, whose files fit
+    auto largest = [&](u32 count, u32 step, u32 limit)
     {
-      if (count + bit > fewest)
+      for (u32 bit = 65536; bit > 0; bit >>= 1)
       {
-        if (!computesize(count + bit))
-        {
-          serr << error << std::endl;
-          return false;
-        }
-        if (size > redundancysize)
-          continue;
+        const u64 next = count + (u64)bit * step;
+        if (next < limit && (next <= fewest || (computesize((u32)next) && size <= redundancysize)))
+          count = (u32)next;
       }
-      count += bit;
+      return count;
+    };
+
+    // The size can fall where another file is added. That is at a power of 2,
+    // which each bit starts from, or for scLimited at a multiple of what the
+    // largest file holds.
+    u32 count = 0;
+    u32 limit = 131072;
+    if (recoveryfilescheme == scLimited)
+    {
+      const u32 largestfileblocks = (u32)((largestfilesize + blocksize-1) / blocksize);
+      count = largest(count, largestfileblocks, limit);
+      limit = count + largestfileblocks;
     }
+    count = largest(count, 1, limit);
     *recoveryblockcount = std::max(count, fewest);
 
     if (!computesize(*recoveryblockcount))
