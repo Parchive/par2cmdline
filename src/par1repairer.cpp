@@ -133,6 +133,7 @@ Result Par1Repairer::Process(const size_t memorylimit,
 			     // skipdata is not used by Par1
 			     // skipleaway is not used by Par1
 			     )
+try
 {
   // Determine the searchpath from the location of the main PAR file
   std::string name;
@@ -285,6 +286,12 @@ Result Par1Repairer::Process(const size_t memorylimit,
   }
 
   return eSuccess;
+}
+catch (...)
+{
+  // Delete all of the partly reconstructed files
+  DeleteIncompleteTargetFiles();
+  throw;
 }
 
 bool Par1Repairer::LoadRecoveryFile(std::string filename)
