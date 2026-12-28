@@ -1077,6 +1077,11 @@ bool Par1Repairer::RenameTargetFiles(void)
       assert(success);
       (void)success;
 
+      // A backup renamed into place is no longer a backup
+      std::vector<DiskFile*>::iterator backup = std::find(backuplist.begin(), backuplist.end(), targetfile);
+      if (backup != backuplist.end())
+        backuplist.erase(backup);
+
       // This file is now the target file
       sourcefile->SetTargetExists(true);
       sourcefile->SetTargetFile(targetfile);
