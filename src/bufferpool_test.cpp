@@ -29,7 +29,7 @@
 using namespace par2;
 
 
-// A pool hands out every buffer it was made with, and no more than that
+// A pool hands out every buffer it was made with, and then the one given back
 int test1() {
   const size_t count = 8;
 
@@ -46,12 +46,7 @@ int test1() {
   std::set<size_t> taken;
   for (size_t i = 0; i < count; i++)
   {
-    size_t index;
-    if (!pool.TryTake(index))
-    {
-      std::cerr << "test1: only " << i << " of " << count << " buffers could be taken" << std::endl;
-      return 1;
-    }
+    const size_t index = pool.Take();
 
     if (!taken.insert(index).second)
     {
@@ -60,25 +55,17 @@ int test1() {
     }
   }
 
-  size_t index;
-  if (pool.TryTake(index))
+  if (pool.Available())
   {
-    std::cerr << "test1: a buffer was taken from a pool with none left" << std::endl;
+    std::cerr << "test1: a buffer was left in a pool with every one of them taken" << std::endl;
     return 1;
   }
 
-  // Giving one back makes exactly one available again
   pool.Give(*taken.begin());
 
-  if (!pool.TryTake(index))
+  if (!pool.Available() || pool.Take() != *taken.begin())
   {
     std::cerr << "test1: the buffer which was given back could not be taken" << std::endl;
-    return 1;
-  }
-
-  if (pool.TryTake(index))
-  {
-    std::cerr << "test1: two buffers came back from one Give" << std::endl;
     return 1;
   }
 
@@ -99,13 +86,7 @@ int test2() {
 
   for (size_t i = 0; i < count; i++)
   {
-    size_t index;
-    if (!pool.TryTake(index))
-    {
-      std::cerr << "test2: only " << i << " buffers could be taken" << std::endl;
-      return 1;
-    }
-
+    const size_t index = pool.Take();
     taken.push_back(index);
     at.push_back(pool.At(index));
     memset(at.back(), (int)i + 1, size);
@@ -133,12 +114,7 @@ int test3() {
   BufferPool pool;
   pool.Reset(1, 64);
 
-  size_t held;
-  if (!pool.TryTake(held))
-  {
-    std::cerr << "test3: the only buffer could not be taken" << std::endl;
-    return 1;
-  }
+  const size_t held = pool.Take();
 
   std::atomic<bool> waiting(true);
   std::atomic<size_t> got((size_t)-1);
@@ -236,14 +212,7 @@ int test4() {
 
   // Every buffer came back
   for (size_t i = 0; i < count; i++)
-  {
-    size_t index;
-    if (!pool.TryTake(index))
-    {
-      std::cerr << "test4: only " << i << " of " << count << " buffers were given back" << std::endl;
-      return 1;
-    }
-  }
+    pool.Take();
 
   return 0;
 }
@@ -255,12 +224,7 @@ int test5() {
 
   pool.Reset(2, 128);
 
-  size_t index;
-  if (!pool.TryTake(index))
-  {
-    std::cerr << "test5: the first set of buffers could not be taken" << std::endl;
-    return 1;
-  }
+  pool.Take();
 
   pool.Reset(5, 32);
 
@@ -272,19 +236,7 @@ int test5() {
   }
 
   for (size_t i = 0; i < 5; i++)
-  {
-    if (!pool.TryTake(index))
-    {
-      std::cerr << "test5: only " << i << " of the new buffers could be taken" << std::endl;
-      return 1;
-    }
-  }
-
-  if (pool.TryTake(index))
-  {
-    std::cerr << "test5: a buffer was taken from a pool with none left" << std::endl;
-    return 1;
-  }
+    pool.Take();
 
   return 0;
 }
