@@ -131,17 +131,7 @@ try
   result = CreateOutputFiles();
 
   if (result == eSuccess)
-  {
-    try
-    {
-      result = ComputeRecoveryData();
-    }
-    catch (...)
-    {
-      DeleteIncompleteRecoveryFiles();
-      throw;
-    }
-  }
+    result = ComputeRecoveryData();
 
   if (result == eSuccess)
     result = WriteCriticalData();
@@ -1124,7 +1114,6 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
 
   DiskFile *lastopenfile = NULL;
   bool failed = false;
-  std::exception_ptr hasherror;
 
   // For each input block
   for ((sourceblock=sourceblocks.begin()),(inputblock=0);
@@ -1169,29 +1158,20 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
       assert(blockoffset == 0 && blocklength == blocksize);
       assert(sourcefile != sourcefiles.end());
 
-      try
+      if (hashes)
       {
-        if (hashes)
-        {
-          hashes->Wait(pending);
-          if (IsCancelled())
-            break;
+        hashes->Wait(pending);
+        if (IsCancelled())
+          break;
 
-          hashfile = *sourcefile;
-          hashindex = sourceindex;
-          hashdata = inputbuffer;
-          hashes->Submit(pending, 0, 1, hash);
-        }
-        else
-        {
-          (*sourcefile)->UpdateHashes(sourceindex, inputbuffer, blocklength);
-        }
+        hashfile = *sourcefile;
+        hashindex = sourceindex;
+        hashdata = inputbuffer;
+        hashes->Submit(pending, 0, 1, hash);
       }
-      catch (...)
+      else
       {
-        // Drain the processor before its matrix columns go out of scope.
-        hasherror = std::current_exception();
-        break;
+        (*sourcefile)->UpdateHashes(sourceindex, inputbuffer, blocklength);
       }
     }
 
@@ -1226,8 +1206,6 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     lastopenfile->Close();
   }
 
-  if (hasherror)
-    std::rethrow_exception(hasherror);
   if (hashes)
     hashes->Wait(pending);
 
