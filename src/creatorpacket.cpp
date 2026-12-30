@@ -30,6 +30,13 @@ static char THIS_FILE[]=__FILE__;
 #endif
 #endif
 
+static const char creator[] = "Created by " PACKAGE " version " VERSION ".";
+
+u64 CreatorPacket::Length(void)
+{
+  return sizeof(CREATORPACKET) + (~3 & (3+(sizeof(creator)-1)));
+}
+
 // Construct the creator packet.
 
 // The only external information required to complete construction is
@@ -38,10 +45,8 @@ static char THIS_FILE[]=__FILE__;
 
 bool CreatorPacket::Create(const MD5Hash &setid, MD5Stream &md5)
 {
-  std::string creator = "Created by " PACKAGE " version " VERSION ".";
-
   // Allocate a packet just large enough for creator name
-  CREATORPACKET *packet = (CREATORPACKET *)AllocatePacket(sizeof(*packet) + (~3 & (3+(u32)creator.size())));
+  CREATORPACKET *packet = (CREATORPACKET *)AllocatePacket((size_t)Length());
 
   // Fill in the details the we know
   packet->header.magic = packet_magic;
@@ -51,7 +56,7 @@ bool CreatorPacket::Create(const MD5Hash &setid, MD5Stream &md5)
   packet->header.type = creatorpacket_type;
 
   // Copy the creator description into the packet
-  memcpy(packet->client, creator.c_str(), creator.size());
+  memcpy(packet->client, creator, sizeof(creator)-1);
 
   // Compute the packet hash
   packet->header.hash = MD5Of(md5, &packet->header.setid, packetlength - offsetof(PACKET_HEADER, setid));

@@ -37,6 +37,9 @@ public:
   CreatorPacket(void) {};
   ~CreatorPacket(void) {};
 
+  // The length of the packet Create makes
+  static u64 Length(void);
+
   // Create a creator packet for a specified set id hash value
   bool Create(const MD5Hash &set_id_hash, MD5Stream &md5);
 

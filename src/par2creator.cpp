@@ -795,12 +795,9 @@ bool ComputeRecoveryFilesSize(std::string *error,
     return false;
 
   // Each file has one creator packet, whatever else is in it
-  CreatorPacket creatorpacket;
-  creatorpacket.Create(MD5Hash(), *NewMD5Stream(Backends()));
-
   *size = recoveryblockcount * (sizeof(RECOVERYBLOCKPACKET) + blocksize);
   for (const FileAllocation &file : AllocateRecoveryBlocks(recoveryfilescheme, recoveryfilecount, recoveryblockcount, 0, largestfilesize, blocksize))
-    *size += CriticalPacketCopies(file.count) * criticalpacketsize + creatorpacket.PacketLength();
+    *size += CriticalPacketCopies(file.count) * criticalpacketsize + CreatorPacket::Length();
 
   return true;
 }
