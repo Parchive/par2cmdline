@@ -3355,13 +3355,16 @@ private:
 };
 
 // With two recovery blocks and 1 MiB of memory, each pass covers 512 KiB.
-// Include a file ending exactly at the boundary and one with one byte left.
+// Include odd lengths (mod 4 = 1, 2, 3), a file ending at a pass boundary,
+// and one with a single byte left in a later pass.
 int testPaddedSlices()
 {
   const size_t mib = 1024 * 1024;
   const std::string name = "libpar2_padding";
-  const std::vector<std::string> files = {name + ".a", name + ".b", name + ".c", name + ".d"};
-  const std::vector<size_t> sizes = {5000, mib/2, mib + 1, 4*mib};
+  const std::vector<std::string> files = {
+    name + ".a", name + ".b", name + ".c", name + ".d", name + ".e", name + ".f"
+  };
+  const std::vector<size_t> sizes = {5001, 5002, 5003, mib/2, mib + 1, 4*mib};
   const std::string index = name + ".par2", volume = name + ".vol0+2.par2";
   auto cleanup = [&]() {
     for (const auto &file : files) {
@@ -3407,33 +3410,36 @@ int testPaddedSlices()
     return creator.Create(name) == eSuccess;
   };
   auto check = [&]() {
-    if (!create(Backends(), 16*mib))
+    // Use the custom processor (which always processes full chunks) as reference.
+    if (!create(custom, 16*mib))
       return false;
     const std::string reference = read(volume), packets = read(index);
     if (reference.empty() || packets.empty())
       return false;
 
-    for (const auto &backends : {Backends(), custom}) {
-      if (!create(backends, mib) || read(index) != packets || read(volume) != reference) {
-        std::cerr << "Multi-pass creation changed the recovery set" << std::endl;
-        return false;
-      }
-      if (remove(files[2].c_str()) || remove(files[3].c_str()))
-        return false;
-      Par2Verifier verifier("", backends);
-      verifier.SetMemoryLimit(mib);
-      if (verifier.AddPar2File(index, true) != eSuccess || verifier.Verify() != eRepairPossible ||
-          verifier.Repair() != eSuccess || read(files[2]) != originals[2] || read(files[3]) != originals[3]) {
-        std::cerr << "Multi-pass repair did not restore both files" << std::endl;
-        return false;
+    for (size_t memory : {16*mib, mib}) {
+      for (const auto &backends : {Backends(), custom}) {
+        if (!create(backends, memory) || read(index) != packets || read(volume) != reference) {
+          std::cerr << "Trimmed creation changed the recovery set (memory=" << memory << ")" << std::endl;
+          return false;
+        }
+        if (remove(files[4].c_str()) || remove(files[5].c_str()))
+          return false;
+        Par2Verifier verifier("", backends);
+        verifier.SetMemoryLimit(memory);
+        if (verifier.AddPar2File(index, true) != eSuccess || verifier.Verify() != eRepairPossible ||
+            verifier.Repair() != eSuccess || read(files[4]) != originals[4] || read(files[5]) != originals[5]) {
+          std::cerr << "Repair did not restore both files (memory=" << memory << ")" << std::endl;
+          return false;
+        }
       }
     }
 
     // Three regions share 1 MiB of output. In the third 512 KiB chunk,
-    // file c has one byte left, but the damaged range starts past it.
+    // file e has one byte left, but the damaged range starts past it.
     const std::vector<Par2ByteRange> damage = {{0, mib}, {mib + 4096, mib/4}, {2*mib, mib/4}};
     {
-      std::fstream out(files[3], std::ios::binary | std::ios::in | std::ios::out);
+      std::fstream out(files[5], std::ios::binary | std::ios::in | std::ios::out);
       for (const auto &range : damage) {
         out.seekp(range.offset);
         out << std::string(range.length, '\0');
@@ -3444,23 +3450,24 @@ int testPaddedSlices()
     Par2Verifier repair("");
     repair.SetInPlaceRepair(true);
     repair.SetMemoryLimit(mib);
-    if (repair.AddPar2File(index, true) != eSuccess || !repair.SetDamagedRanges(files[3], damage) ||
-        repair.Verify() != eRepairPossible || repair.Repair() != eSuccess || read(files[3]) != originals[3]) {
+    if (repair.AddPar2File(index, true) != eSuccess || !repair.SetDamagedRanges(files[5], damage) ||
+        repair.Verify() != eRepairPossible || repair.Repair() != eSuccess || read(files[5]) != originals[5]) {
       std::cerr << "In-place repair failed across a padding boundary" << std::endl;
       return false;
     }
 
     // Without the full block, later passes have no data to submit.
     sources.pop_back();
-    if (!create(Backends(), 16*mib))
+    if (!create(custom, 16*mib))
       return false;
     const std::string padded = read(volume);
-    if (padded.empty() || !create(Backends(), mib) || read(volume) != padded ||
+    if (padded.empty() || !create(Backends(), 16*mib) || read(volume) != padded ||
+        !create(Backends(), mib) || read(volume) != padded ||
         !create(custom, mib) || read(volume) != padded) {
       std::cerr << "An all-padding pass changed the recovery data" << std::endl;
       return false;
     }
-    if (!valid || built < 3) {
+    if (!valid || built < 4) {
       std::cerr << "A custom processor did not receive every input in order" << std::endl;
       return false;
     }

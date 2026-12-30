@@ -487,7 +487,7 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
   };
 
   // Process data against every output block of a region
-  auto submit = [&](Active &part, const void *data) {
+  auto submit = [&](Active &part, const void *data, size_t length) {
     RepairRegion &region = *part.region;
     const u32 outputcount = (u32)region.outputblocks.size();
 
@@ -503,7 +503,7 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
       inflight.front().wait();
 
     region.processor->WaitForAdd();
-    std::shared_future<void> processed = region.processor->AddInput(data, part.length, part.inputindex, column).share();
+    std::shared_future<void> processed = region.processor->AddInput(data, length, part.inputindex, column).share();
     bufferfree[bufferindex].push_back(processed);
     if (inflightlimit != 0)
       inflight.push_back(processed);
@@ -517,15 +517,21 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
       continue;
 
     DataBlock *copyblock = copyblocks[index];
-    // Only the built-in processor can omit submissions. An application
-    // processor expects a contiguous sequence of input indices.
-    auto padding = [&](const Active &part) {
-      return !settings.processor && blockoffset > 0 &&
-             readblocks[index]->GetLength() <= blockoffset + part.skip;
+    // Only the built-in processor can omit or shorten zero-padded submissions.
+    // An application processor expects full chunks and contiguous input indices.
+    auto active_length = [&](const Active &part) -> size_t {
+      if (settings.processor)
+        return part.length;
+      const u64 start = blockoffset + part.skip;
+      const u64 len = readblocks[index]->GetLength();
+      if (len <= start)
+        return 0;
+      const size_t have = (size_t)std::min<u64>(part.length, len - start);
+      return std::min(part.length, (have + 3) & ~(size_t)3);
     };
     const bool copies = 0 != copyblock && copyblock->IsSet() && copyblock->GetLength() > blockoffset;
     const bool used = std::any_of(active.begin(), active.end(), [&](const Active &part) {
-      return part.region->present[index] && !padding(part);
+      return part.region->present[index] && active_length(part) > 0;
     });
 
     if (!copies && !used)
@@ -556,10 +562,11 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
       if (!part.region->present[index])
         continue;
 
-      if (padding(part))
+      const size_t len = active_length(part);
+      if (len == 0)
         part.inputindex++;
       else
-        submit(part, (const u8*)inputbuffer + part.skip);
+        submit(part, (const u8*)inputbuffer + part.skip, len);
     }
 
     bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
@@ -579,7 +586,7 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
       if (0 == inputbuffer)
         break;
 
-      submit(part, inputbuffer);
+      submit(part, inputbuffer, part.length);
       bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
 
       progress.Add(part.length);

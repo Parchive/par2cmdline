@@ -1123,9 +1123,14 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     if (IsCancelled())
       break;
 
-    // ResetOutput already supplies zero for an empty pass. Application
-    // processors still expect the full input count offered above.
-    if (!backends.processor && blockoffset > 0 && sourceblock->GetLength() <= blockoffset)
+    const u64 sourcelen = sourceblock->GetLength();
+    const size_t datalen = sourcelen > blockoffset
+      ? (size_t)std::min<u64>(blocklength, sourcelen - blockoffset)
+      : 0;
+
+    // ResetOutput already supplies zero for trailing padding. Application
+    // processors still expect the full input count and chunk length.
+    if (!backends.processor && datalen == 0 && !deferhashcomputation)
     {
       progress.Add(blocklength);
       continue;
@@ -1183,18 +1188,28 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
       }
     }
 
-    // Look up the matrix column and process the data against every output block
-    u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * recoveryblockcount];
+    // Multiply only up to the end of the source block's data in the built-in
+    // processor, rounded up to the 4-byte multiply word. ReadData zero-filled
+    // the padding bytes up to blocklength.
+    const size_t processlength = backends.processor
+      ? blocklength
+      : std::min(blocklength, (datalen + 3) & ~(size_t)3);
 
-    if (!ownfactors)
+    if (processlength > 0)
     {
-      for (u32 outputblock=0; outputblock<recoveryblockcount; outputblock++)
-        column[outputblock] = rs.GetFactor(inputblock, outputblock);
-    }
+      // Look up the matrix column and process the data against every output block
+      u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * recoveryblockcount];
 
-    processor->WaitForAdd();
-    bufferfree[bufferindex] = processor->AddInput(inputbuffer, blocklength, inputblock, column);
-    bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
+      if (!ownfactors)
+      {
+        for (u32 outputblock=0; outputblock<recoveryblockcount; outputblock++)
+          column[outputblock] = rs.GetFactor(inputblock, outputblock);
+      }
+
+      processor->WaitForAdd();
+      bufferfree[bufferindex] = processor->AddInput(inputbuffer, processlength, inputblock, column);
+      bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
+    }
 
     progress.Add(blocklength);
 
