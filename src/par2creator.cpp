@@ -101,6 +101,8 @@ try
 {
   ClearLastError();
 
+  RequireBackends(backends, _recoveryblockcount > 0);
+
   // Get information from commandline
   memorylimit = _memorylimit;
   basepath = _basepath;

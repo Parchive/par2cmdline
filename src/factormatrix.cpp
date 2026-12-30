@@ -31,6 +31,8 @@ static char THIS_FILE[]=__FILE__;
 #endif
 #endif
 
+#ifndef PAR2_NO_REFERENCE_PROCESSOR
+
 namespace
 {
 
@@ -108,5 +110,22 @@ Result SolveMissingBlocks(const std::vector<bool>       &present,
   matrix = std::move(solved);
   return eSuccess;
 }
+
+#else
+
+std::unique_ptr<FactorMatrix> SolveRecoveryBlocks(u32, const std::vector<u16> &, Par2Observer *, Verbosity, ErrorLog &errorlog)
+{
+  errorlog.Record(ecProcessorFailed, "The processor declined the exponents, and the library was built without a matrix to give it factors");
+  return nullptr;
+}
+
+Result SolveMissingBlocks(const std::vector<bool> &, const std::vector<u16> &, Par2Observer *, Verbosity, ErrorLog &errorlog,
+                          std::unique_ptr<FactorMatrix> &)
+{
+  errorlog.Record(ecRecoveryUnsolvable, "The processor declined this combination of missing blocks, and the library was built without a matrix to solve it");
+  return eRepairNotPossible;
+}
+
+#endif
 
 } // namespace par2

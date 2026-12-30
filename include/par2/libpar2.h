@@ -132,6 +132,9 @@ typedef enum ErrorCode
   ecNotRepairableInPlace = 18,  // A file held in storage cannot be repaired in
                                 // place, and the message says why
 
+  ecBackendMissing = 19,        // A backend was needed which the library was built
+                                // without and the application did not supply
+
 } ErrorCode;
 
 
@@ -478,8 +481,10 @@ public:
 // The calls which return a Result report a failure through it rather than
 // throwing, whatever the work or the implementations the application supplies
 // throw: running out of memory is eMemoryError with ecOutOfMemory, and
-// anything else is eLogicError with ecInternalError. Constructing one, and the
-// calls which copy out what it holds, can still throw std::bad_alloc.
+// anything else is eLogicError with ecInternalError. Needing a backend which was
+// neither supplied nor built in is eLogicError with ecBackendMissing.
+// Constructing one, and the calls which copy out what it holds, can still throw
+// std::bad_alloc.
 class Par2Verifier
 {
 public:

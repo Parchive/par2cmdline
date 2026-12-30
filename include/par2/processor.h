@@ -64,7 +64,8 @@ namespace par2
 //
 // Only the methods declared pure need implementing. The three carrying a body
 // are chances to do less work, and an implementation which overrides none of
-// them is correct.
+// them is correct, unless the library was built without a matrix to give it
+// factors. See Backends.
 class Processor
 {
 public:

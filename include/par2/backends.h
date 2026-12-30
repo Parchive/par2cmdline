@@ -51,6 +51,9 @@ struct HasherConfig
 
 // The implementations an application supplies. A factory left empty selects the
 // one built into par2cmdline, as does an md5stream factory which returns none.
+// Where the library was built without that one, what needs it fails with
+// ecBackendMissing. A library built without its own processor has no matrix
+// either, so a Processor has to take what it is offered.
 // The factories may be called from several threads at once. A storage left
 // empty keeps every data file on disk; Par2Creator and PAR1 sets ignore it.
 struct Backends

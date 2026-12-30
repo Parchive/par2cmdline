@@ -180,9 +180,7 @@ template <> bool ReedSolomon<Galois8>::InternalProcess(const Galois8 &factor, si
 
 
 
-////////////////////////////////////////////////////////////////////////////////////////////
-
-
+#ifndef PAR2_NO_REFERENCE_PROCESSOR
 
 // Set which of the source files are present and which are missing
 // and compute the base values to use for the vandermonde matrix.
@@ -358,5 +356,7 @@ template<> bool ReedSolomon<Galois16>::InternalProcess(const Galois16 &factor, s
 
   return eSuccess;
 }
+
+#endif // PAR2_NO_REFERENCE_PROCESSOR
 
 } // namespace par2

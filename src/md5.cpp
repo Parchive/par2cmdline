@@ -72,6 +72,8 @@ std::string MD5Hash::print(void) const
   return buffer;
 }
 
+#ifndef PAR2_NO_REFERENCE_MD5
+
 // Update the state using 64 bytes of new data
 inline void MD5Context::UpdateState(const unsigned char* current)
 {
@@ -398,5 +400,7 @@ std::string MD5Context::print(void) const
 
   return buffer;
 }
+
+#endif // PAR2_NO_REFERENCE_MD5
 
 } // namespace par2

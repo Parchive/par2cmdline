@@ -49,6 +49,11 @@ static Result Thrown(std::ostream &serr)
     serr << "Memory ran out." << std::endl;
     return eMemoryError;
   }
+  catch (const BackendMissing &missing)
+  {
+    serr << missing.what() << "." << std::endl;
+    return eLogicError;
+  }
   catch (...)
   {
     serr << "The work stopped on an exception." << std::endl;

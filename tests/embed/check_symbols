@@ -1,0 +1,27 @@
+#!/bin/sh
+
+# Check that two libraries hold nothing of the backends left out of them
+
+symbols=$(nm -C "$1" "$2" 2>/dev/null)
+shift 2
+
+if ! echo "$symbols" | grep -q 'par2::FactoredProcessor::Build'; then
+  echo "ERROR: the symbols of the libraries could not be read"
+  exit 1
+fi
+
+result=0
+for backend in "$@"; do
+  case $backend in
+    PROCESSOR) pattern='ReferenceProcessor|ReedSolomonMatrix|Galois<16' ;;
+    HASHER)    pattern='ReferenceHasher' ;;
+    MD5)       pattern='ReferenceMD5Stream|MD5Context' ;;
+  esac
+
+  if echo "$symbols" | grep -E "$pattern"; then
+    echo "ERROR: $backend was left out, but these are still there"
+    result=1
+  fi
+done
+
+exit $result

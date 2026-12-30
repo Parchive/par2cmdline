@@ -21,11 +21,27 @@
 #define __REFERENCEBACKENDS_H__
 
 #include <memory>
+#include <stdexcept>
+#include <string>
 
 #include <par2/backends.h>
 
 namespace par2
 {
+
+// Thrown when a backend is needed which the library was built without and the
+// application did not supply
+class BackendMissing : public std::runtime_error
+{
+public:
+  // option is the one which leaves the backend out of the build
+  BackendMissing(const std::string &backend, const std::string &option);
+};
+
+// Throw BackendMissing where the application supplied no factory for a backend
+// which has no reference one, or one which builds no hasher or MD5 stream. The
+// processor only matters where one is wanted.
+void RequireBackends(const Backends &backends, bool wantsprocessor);
 
 // The multiply table which the reference processors of a rebuild share
 class ReferenceMultiplier;

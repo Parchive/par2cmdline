@@ -42,6 +42,9 @@ option(PAR2_BUILD_TESTS "Build the test suite" ${PAR2_IS_TOP_LEVEL})
 option(PAR2_INSTALL "Generate the install rules" ${PAR2_IS_TOP_LEVEL})
 option(PAR2_KEEP_ASSERTS "Keep assert checks in optimised builds" OFF)
 option(PAR2_SYSTEM_CXXOPTS "Build against the system's cxxopts rather than the copy in libs" OFF)
+option(PAR2_REFERENCE_PROCESSOR "Build the library with its own processor" ON)
+option(PAR2_REFERENCE_HASHER "Build the library with its own hasher" ON)
+option(PAR2_REFERENCE_MD5 "Build the library with its own MD5 stream" ON)
 set(PAR2_DEFAULT_THREADS 0 CACHE STRING "Threads to use where no count is given, 0 for one per CPU")
 if(NOT DEFINED PAR2_BACKENDS)
   set(PAR2_BACKENDS "" CACHE STRING "Target which supplies the backends of the par2 tool, empty for the ones built in")
@@ -49,6 +52,19 @@ endif()
 
 if(PAR2_BACKENDS AND NOT TARGET ${PAR2_BACKENDS})
   message(FATAL_ERROR "PAR2_BACKENDS must name a target defined before par2cmdline is added, not '${PAR2_BACKENDS}'")
+endif()
+
+foreach(backend PROCESSOR HASHER MD5)
+  if(NOT PAR2_REFERENCE_${backend} AND NOT PAR2_BACKENDS AND (PAR2_BUILD_TOOL OR PAR2_BUILD_TESTS))
+    message(FATAL_ERROR
+      "PAR2_REFERENCE_${backend}=OFF leaves the tool and the tests without one: name a target which "
+      "supplies it in PAR2_BACKENDS, or turn off PAR2_BUILD_TOOL and PAR2_BUILD_TESTS as well")
+  endif()
+endforeach()
+
+if(PAR2_REFERENCE_HASHER AND NOT PAR2_REFERENCE_MD5)
+  message(FATAL_ERROR
+    "The library's own hasher needs its own MD5: turn off PAR2_REFERENCE_HASHER as well as PAR2_REFERENCE_MD5")
 endif()
 
 if(NOT PAR2_DEFAULT_THREADS MATCHES "^[0-9]+$")
@@ -221,6 +237,12 @@ target_include_directories(libpar2 PUBLIC
 
 par2_add_internal_options(libpar2)
 par2_add_size_options(libpar2)
+
+foreach(backend PROCESSOR HASHER MD5)
+  if(NOT PAR2_REFERENCE_${backend})
+    target_compile_definitions(libpar2 PRIVATE PAR2_NO_REFERENCE_${backend})
+  endif()
+endforeach()
 
 # The language standard a consumer of the public headers needs
 target_compile_features(libpar2 PUBLIC cxx_std_14)

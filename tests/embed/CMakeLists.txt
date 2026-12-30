@@ -18,9 +18,9 @@
 ##  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 # Embeds par2cmdline as an application does, and builds the par2 tool with the
-# application's own backends:
+# application's own backends. The PAR2_REFERENCE_ options leave the library's out:
 #
-#   cmake -S tests/embed -B out/embed
+#   cmake -S tests/embed -B out/embed -DPAR2_REFERENCE_PROCESSOR=OFF
 #   cmake --build out/embed
 #   ctest --test-dir out/embed
 
@@ -53,3 +53,25 @@ set_tests_properties(supplied_backends_setup PROPERTIES FIXTURES_SETUP supplied_
 set_tests_properties(supplied_backends PROPERTIES
   FIXTURES_REQUIRED supplied_set
   FAIL_REGULAR_EXPRESSION "Computing Reed Solomon matrix")
+
+# Uses the library directly, with only the backends left out of it supplied
+add_executable(embed_test embed_test.cpp)
+target_include_directories(embed_test PRIVATE ../../src "${CMAKE_CURRENT_BINARY_DIR}/par2cmdline")
+target_compile_definitions(embed_test PRIVATE HAVE_CONFIG_H)
+target_link_libraries(embed_test PRIVATE own_backends)
+add_test(NAME embed_test COMMAND embed_test)
+
+set(leftout "")
+foreach(backend PROCESSOR HASHER MD5)
+  target_compile_definitions(embed_test PRIVATE
+    "WITHOUT_${backend}=$<NOT:$<BOOL:${PAR2_REFERENCE_${backend}}>>")
+  if(NOT PAR2_REFERENCE_${backend})
+    list(APPEND leftout ${backend})
+  endif()
+endforeach()
+
+if(leftout AND NOT WIN32)
+  add_test(NAME embed_symbols
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_symbols"
+      "$<TARGET_FILE:libpar2>" "$<TARGET_FILE:par2cli>" ${leftout})
+endif()

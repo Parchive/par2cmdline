@@ -154,6 +154,8 @@ void Par2Repairer::ApplyThreadCounts(const u32 _nthreads, const u32 _filethreads
 // duplicate both.
 bool Par2Repairer::PrepareForScanning(void)
 {
+  RequireBackends(backends, false);
+
   if (scanningprepared)
     return true;
 

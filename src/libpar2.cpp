@@ -588,6 +588,11 @@ static Result Thrown(Par2Error &lasterror, Par2Observer *observer)
     ReportError(lasterror, observer, ecOutOfMemory, "Memory ran out");
     return eMemoryError;
   }
+  catch (const BackendMissing &missing)
+  {
+    ReportError(lasterror, observer, ecBackendMissing, missing.what());
+    return eLogicError;
+  }
   catch (...)
   {
     ReportError(lasterror, observer, ecInternalError, "The work stopped on an exception");
