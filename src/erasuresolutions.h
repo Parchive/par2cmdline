@@ -45,7 +45,8 @@ struct ErasureSolution
   const ReedSolomon<Galois16> *matrix = 0;
 };
 
-// Solves the erased sets of a repair, each matrix at most once
+// What the processors of a region rebuild share: the matrix for each erased set,
+// solved at most once, and the table the reference processor multiplies with
 class ErasureSolutions
 {
 public:
@@ -60,6 +61,9 @@ public:
                ErrorLog                &errorlog,
                ErasureSolution         &solution);
 
+  // For reference processors to multiply with. It holds no matrix.
+  ReedSolomon<Galois16> &Multiplier(void) {return multiplier;}
+
 private:
   // The matrix which rebuilds the source blocks present marks missing
   Result Matrix(const std::vector<bool>      &present,
@@ -70,6 +74,7 @@ private:
                 const ReedSolomon<Galois16> *&matrix);
 
   std::map<std::vector<bool>, std::unique_ptr<ReedSolomon<Galois16> > > matrices;
+  ReedSolomon<Galois16>                                                 multiplier;
 };
 
 } // namespace par2

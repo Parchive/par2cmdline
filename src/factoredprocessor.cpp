@@ -31,7 +31,10 @@ static char THIS_FILE[]=__FILE__;
 #endif
 #endif
 
-FactoredProcessor::FactoredProcessor(Par2Observer *observer, Verbosity verbosity, ErrorLog &errorlog)
+FactoredProcessor::FactoredProcessor(Par2Observer                     *observer,
+                                     Verbosity                         verbosity,
+                                     ErrorLog                         &errorlog,
+                                     std::shared_ptr<ErasureSolutions> solutions)
 : observer(observer)
 , verbosity(verbosity)
 , errorlog(errorlog)
@@ -40,9 +43,10 @@ FactoredProcessor::FactoredProcessor(Par2Observer *observer, Verbosity verbosity
 , inputs(0)
 , submissions(0)
 , reference(false)
-, matrix()
+, solutions(std::move(solutions))
+, creatematrix()
 , solved(false)
-, declined(false)
+, matrix(0)
 , factors()
 , processor()
 {
@@ -58,7 +62,7 @@ bool FactoredProcessor::Build(const std::function<std::unique_ptr<Processor>(con
 
   processor = factory
     ? factory(config)
-    : std::unique_ptr<Processor>(new ReferenceProcessor(matrix, config.numthreads));
+    : std::unique_ptr<Processor>(new ReferenceProcessor(solutions->Multiplier(), config.numthreads));
 
   if (!processor)
   {
@@ -89,24 +93,49 @@ bool FactoredProcessor::SetRecoveryExponents(u32 inputcount, const std::vector<u
 {
   assert(exponents.size() == outputcount);
 
-  declined = !processor->OfferRecoveryExponents(inputcount, exponents.data(), outputcount);
-  if (!declined || solved)
-    return true;
-
-  bool computed = matrix.SetInput(inputcount);
-  for (u16 exponent : exponents)
-    computed = computed && matrix.SetOutput(false, exponent);
-  computed = computed && matrix.Compute(observer, verbosity);
-
-  if (!computed)
+  if (processor->OfferRecoveryExponents(inputcount, exponents.data(), outputcount))
   {
-    errorlog.RecordIfNone(ecProcessorFailed, "Could not compute the Reed Solomon matrix");
-    return false;
+    UseMatrix(0);
+    return true;
   }
 
-  factors.resize((size_t)outputcount * NUM_TRANSFER_BUFFERS);
-  solved = true;
+  if (!solved)
+  {
+    bool computed = creatematrix.SetInput(inputcount);
+    for (u16 exponent : exponents)
+      computed = computed && creatematrix.SetOutput(false, exponent);
+    computed = computed && creatematrix.Compute(observer, verbosity);
+
+    if (!computed)
+    {
+      errorlog.RecordIfNone(ecProcessorFailed, "Could not compute the Reed Solomon matrix");
+      return false;
+    }
+
+    solved = true;
+  }
+
+  UseMatrix(&creatematrix);
   return true;
+}
+
+Result FactoredProcessor::SetErasures(const std::vector<bool> &present, std::vector<u16> &exponents)
+{
+  ErasureSolution solution;
+  const Result result = solutions->Solve(present, exponents, *processor, observer, verbosity, errorlog, solution);
+  if (result != eSuccess)
+    return result;
+
+  UseMatrix(solution.matrix);
+  exponents = std::move(solution.exponents);
+  return eSuccess;
+}
+
+void FactoredProcessor::UseMatrix(const ReedSolomon<Galois16> *_matrix)
+{
+  matrix = _matrix;
+  if (matrix)
+    factors.resize((size_t)outputcount * NUM_TRANSFER_BUFFERS);
 }
 
 size_t FactoredProcessor::SubmittedLength(u64 datalength) const
@@ -129,11 +158,11 @@ std::future<void> FactoredProcessor::AddInput(const void *data, u64 datalength)
   const u32 submission = submissions++;
 
   u16 *column = 0;
-  if (declined)
+  if (matrix)
   {
     column = &factors[(size_t)(submission % NUM_TRANSFER_BUFFERS) * outputcount];
     for (u32 outputindex=0; outputindex<outputcount; outputindex++)
-      column[outputindex] = matrix.GetFactor(inputindex, outputindex);
+      column[outputindex] = matrix->GetFactor(inputindex, outputindex);
   }
 
   processor->WaitForAdd();

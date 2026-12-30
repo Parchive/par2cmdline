@@ -28,6 +28,7 @@
 #include <par2/backends.h>
 #include <par2/libpar2.h>
 
+#include "erasuresolutions.h"
 #include "errorlog.h"
 #include "galois.h"
 #include "reedsolomon.h"
@@ -39,14 +40,19 @@ namespace par2
 // with each of them. The Reed Solomon matrix they come from is solved only once
 // the processor has declined to work them out for itself.
 //
-// For each chunk, start it, say what the output blocks are, skip or submit every
-// input block in turn, end the input, and take the output blocks. No more than
-// NUM_TRANSFER_BUFFERS submissions may be unfinished at once, and they are to be
-// waited for in the order they were made.
+// For each chunk, start it, skip or submit every input block in turn, end the
+// input, and take the output blocks. SetRecoveryExponents is called after
+// starting each chunk of a create, and SetErasures before the first chunk of a
+// region. No more than NUM_TRANSFER_BUFFERS submissions may be unfinished at
+// once, and they are to be waited for in the order they were made.
 class FactoredProcessor
 {
 public:
-  FactoredProcessor(Par2Observer *observer, Verbosity verbosity, ErrorLog &errorlog);
+  // solutions is shared by the processors of one region rebuild
+  FactoredProcessor(Par2Observer                     *observer,
+                    Verbosity                         verbosity,
+                    ErrorLog                         &errorlog,
+                    std::shared_ptr<ErasureSolutions> solutions = std::make_shared<ErasureSolutions>());
 
   // Build the processor, which is the reference processor where factory is
   // empty, to accumulate outputcount blocks of up to maxlength bytes each
@@ -61,6 +67,13 @@ public:
   // The output blocks are the recovery blocks with these exponents, made from
   // inputcount source blocks. Both are the same for every chunk.
   bool SetRecoveryExponents(u32 inputcount, const std::vector<u16> &exponents);
+
+  // The output blocks are the source blocks present marks missing, made from
+  // those which were found and then from recovery blocks. exponents holds those
+  // of every recovery block available, lowest first, and is left holding the
+  // ones to submit, in order. Returns eRepairNotPossible when they cannot make
+  // the missing blocks.
+  Result SetErasures(const std::vector<bool> &present, std::vector<u16> &exponents);
 
   // Skip the next input block of the chunk, of which only the first datalength
   // bytes may not be zero, if the processor can do without it. False when it has
@@ -84,23 +97,27 @@ private:
   // is given whole words of its data, and an application's the whole chunk.
   size_t SubmittedLength(u64 datalength) const;
 
-  Par2Observer               *observer;     // Notified of progress, or 0
-  Verbosity                   verbosity;    // How much detail it is given
-  ErrorLog                   &errorlog;     // Given the reason for a failure
+  // Take factors from a matrix, or give the processor none where it is null
+  void UseMatrix(const ReedSolomon<Galois16> *matrix);
 
-  u32                         outputcount;  // How many output blocks there are
-  size_t                      chunklength;  // The length of each block in this chunk
-  u32                         inputs;       // How many input blocks there have been in this chunk
-  u32                         submissions;  // How many of them were submitted
-  bool                        reference;    // Whether the processor is the reference processor
+  Par2Observer                     *observer;     // Notified of progress, or 0
+  Verbosity                         verbosity;    // How much detail it is given
+  ErrorLog                         &errorlog;     // Given the reason for a failure
 
-  ReedSolomon<Galois16>       matrix;       // Also does the multiplying for the reference processor
-  bool                        solved;       // Whether the matrix and factors are ready to use
-  bool                        declined;     // Whether the processor is given factors in this chunk
-  std::vector<u16>            factors;      // A matrix column for each submission which can be unfinished
+  u32                               outputcount;  // How many output blocks there are
+  size_t                            chunklength;  // The length of each block in this chunk
+  u32                               inputs;       // How many input blocks there have been in this chunk
+  u32                               submissions;  // How many of them were submitted
+  bool                              reference;    // Whether the processor is the reference processor
 
-  // Destroyed before the matrix and factors it reads
-  std::unique_ptr<Processor>  processor;
+  std::shared_ptr<ErasureSolutions> solutions;    // The matrices of a region rebuild, and the reference processor's multiply table
+  ReedSolomon<Galois16>             creatematrix; // The matrix of a create
+  bool                              solved;       // Whether creatematrix has been
+  const ReedSolomon<Galois16>      *matrix;       // The matrix in use, or null when the processor has its own factors
+  std::vector<u16>                  factors;      // A matrix column for each submission which can be unfinished
+
+  // Destroyed before the factors and multiply table it reads
+  std::unique_ptr<Processor>        processor;
 };
 
 } // namespace par2

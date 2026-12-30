@@ -19,7 +19,7 @@
 
 #include "libpar2internal.h"
 #include "regionrebuild.h"
-#include "erasuresolutions.h"
+#include "factoredprocessor.h"
 
 #include <deque>
 
@@ -45,12 +45,9 @@ struct RepairRegion
   std::vector<bool>            present;         // Whether each source block is read here or rebuilt
   std::vector<DataBlock*>      outputblocks;    // Which DataBlocks have to be calculated using RS
   std::vector<DataBlock*>      recoveryblocks;  // The recovery blocks read, in the order they are submitted
-  const ReedSolomon<Galois16> *matrix = 0;      // The coefficients, or null when the processor has its own
-  std::vector<u16>             factors;         // A matrix column for each transfer buffer
 
-  // Multiplies the input blocks by the region's matrix, and is destroyed before
-  // the factors it reads
-  std::unique_ptr<Processor>   processor;
+  // Rebuilds the output blocks
+  std::unique_ptr<FactoredProcessor> processor;
 };
 
 // One call of RebuildRegions
@@ -73,8 +70,7 @@ public:
     , outputbuffer()
     , readblocks()
     , copyblocks()
-    , erasuresolutions()
-    , rs()
+    , solutions(std::make_shared<ErasureSolutions>())
     , regions()
   {
   }
@@ -105,11 +101,12 @@ private:
 
   std::vector<DataBlock*>          readblocks;        // Where each source block is read from, null for nowhere
   std::vector<DataBlock*>          copyblocks;        // Where each source block is copied to, null for nowhere
-  ErasureSolutions                 erasuresolutions;  // The matrix for each erased set
-  ReedSolomon<Galois16>            rs;                // Multiplies for the reference processor
 
-  // What the rebuild works through, in order. The processors use the members
-  // above, so they are destroyed first.
+  // Shared by the processors of every region
+  std::shared_ptr<ErasureSolutions> solutions;
+
+  // What the rebuild works through, in order. The processors read the transfer
+  // buffers, so they are destroyed first.
   std::vector<RepairRegion>        regions;
 };
 
@@ -131,8 +128,8 @@ Result RegionRebuild::Run(std::vector<DamageRegion> damaged, RegionRebuildOutcom
   if (!AllocateBuffers())
     return eMemoryError;
 
-  // Build a processor for each region, with its share of the threads, offer it
-  // the region's erasures, and solve every matrix before anything is written
+  // Build a processor for each region, with its share of the threads, and give
+  // it the region's erasures, all before anything is written
   const std::vector<u32> shares = ThreadShares();
   for (size_t index = 0; index < regions.size(); index++)
   {
@@ -178,7 +175,7 @@ Result RegionRebuild::Run(std::vector<DamageRegion> damaged, RegionRebuildOutcom
     // Work out how much data to process this time.
     size_t blocklength = (size_t)std::min((u64)chunksize, regionsend-blockoffset);
 
-    // Read source data, process it through the RS matrix and write it to disk.
+    // Read source data, process it and write what is copied and rebuilt to disk.
     if (!ProcessData(blockoffset, blocklength, progress))
     {
       if (IsCancelled())
@@ -249,25 +246,19 @@ void RegionRebuild::PlanRegions(std::vector<DamageRegion> damaged)
   }
 }
 
-// Offer a region's erasures to its processor, solve the Reed Solomon matrix
-// when it declines them, and note the recovery blocks the region reads.
+// Give a region's erasures to its processor, and note the recovery blocks the
+// region reads.
 Result RegionRebuild::SolveRegion(RepairRegion &region)
 {
-  std::vector<u16> available;
+  std::vector<u16> exponents;
   for (const auto &recoveryblock : recoveryblocks)
-    available.push_back((u16)recoveryblock.first);
+    exponents.push_back((u16)recoveryblock.first);
 
-  ErasureSolution solution;
-  const Result solved = erasuresolutions.Solve(region.present, available, *region.processor,
-                                               settings.observer, settings.verbosity,
-                                               settings.errorlog, solution);
+  const Result solved = region.processor->SetErasures(region.present, exponents);
   if (solved != eSuccess)
     return solved;
 
-  region.matrix = solution.matrix;
-  region.factors.resize(region.matrix ? region.outputblocks.size() * NUM_TRANSFER_BUFFERS : 0);
-
-  for (u16 exponent : solution.exponents)
+  for (u16 exponent : exponents)
   {
     auto recoveryblock = recoveryblocks.find(exponent);
     if (recoveryblock == recoveryblocks.end())
@@ -371,27 +362,15 @@ bool RegionRebuild::BuildProcessor(RepairRegion &region, u32 threads)
   config.numthreads = threads;
   config.memorylimit = settings.memorylimit;
 
-  region.processor = settings.processor
-    ? settings.processor(config)
-    : std::unique_ptr<Processor>(new ReferenceProcessor(rs, threads));
+  region.processor.reset(new FactoredProcessor(settings.observer, settings.verbosity, settings.errorlog, solutions));
 
-  if (!region.processor)
-  {
-    settings.errorlog.Record(ecProcessorFailed, "The processor the application supplied built nothing");
-    return false;
-  }
-
-  if (!region.processor->Init((size_t)std::min((u64)chunksize, region.length), (u32)region.outputblocks.size()))
-  {
-    settings.errorlog.Record(ecOutOfMemory, "The processor could not allocate its buffers");
-    return false;
-  }
-
-  return true;
+  return region.processor->Build(settings.processor, config,
+                                 (size_t)std::min((u64)chunksize, region.length),
+                                 (u32)region.outputblocks.size());
 }
 
 // Read the chunk of every block once, process the part of it each region
-// covers through that region's matrix, and write what is rebuilt to disk.
+// covers for that region, and write what is rebuilt to disk.
 bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress)
 {
   // A region which covers part of this chunk, and how far it has got
@@ -400,7 +379,8 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
     RepairRegion *region;
     size_t        skip;        // Where it starts in the chunk
     size_t        length;      // How much of the chunk it covers
-    u32           inputindex;  // Next input column (counting skipped zero-padding blocks too)
+    u64           dataleft;    // How much of the source block is left from there, before the zeroes
+    bool          submits;     // Whether it is given the source block
   };
 
   std::vector<Active> active;
@@ -415,10 +395,10 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
     part.region = &region;
     part.skip = (size_t)(from - blockoffset);
     part.length = (size_t)(to - from);
-    part.inputindex = 0;
+    part.dataleft = 0;
+    part.submits = false;
 
-    region.processor->SetChunkLength(part.length);
-    region.processor->ResetOutput();
+    region.processor->StartChunk(part.length);
 
     active.push_back(part);
   }
@@ -487,27 +467,14 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
   };
 
   // Process data against every output block of a region
-  auto submit = [&](Active &part, const void *data, size_t length) {
-    RepairRegion &region = *part.region;
-    const u32 outputcount = (u32)region.outputblocks.size();
-
-    // Look up the matrix column, unless the processor has its own
-    u16 *column = region.matrix ? &region.factors[(size_t)bufferindex * outputcount] : NULL;
-    if (region.matrix)
-    {
-      for (u32 outputindex=0; outputindex<outputcount; outputindex++)
-        column[outputindex] = region.matrix->GetFactor(part.inputindex, outputindex);
-    }
-
+  auto submit = [&](Active &part, const void *data, u64 datalength) {
     for (; inflightlimit != 0 && inflight.size() >= inflightlimit; inflight.pop_front())
       inflight.front().wait();
 
-    region.processor->WaitForAdd();
-    std::shared_future<void> processed = region.processor->AddInput(data, length, part.inputindex, column).share();
+    std::shared_future<void> processed = part.region->processor->AddInput(data, datalength).share();
     bufferfree[bufferindex].push_back(processed);
     if (inflightlimit != 0)
       inflight.push_back(processed);
-    part.inputindex++;
   };
 
   // For each source block, read once for every region it is present in
@@ -517,30 +484,21 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
       continue;
 
     DataBlock *copyblock = copyblocks[index];
-    // Only the built-in processor can omit or shorten zero-padded submissions.
-    // An application processor expects full chunks and contiguous input indices.
-    auto active_length = [&](const Active &part) -> size_t {
-      if (settings.processor)
-        return part.length;
-      const u64 start = blockoffset + part.skip;
-      const u64 len = readblocks[index]->GetLength();
-      if (len <= start)
-        return 0;
-      const size_t have = (size_t)std::min<u64>(part.length, len - start);
-      return std::min(part.length, (have + 3) & ~(size_t)3);
-    };
     const bool copies = 0 != copyblock && copyblock->IsSet() && copyblock->GetLength() > blockoffset;
-    const bool used = std::any_of(active.begin(), active.end(), [&](const Active &part) {
-      return part.region->present[index] && active_length(part) > 0;
-    });
+
+    // Find the regions which need the block
+    const u64 length = readblocks[index]->GetLength();
+    bool used = false;
+    for (Active &part : active)
+    {
+      const u64 start = blockoffset + part.skip;
+      part.dataleft = length > start ? length - start : 0;
+      part.submits = part.region->present[index] && !part.region->processor->SkipInput(part.dataleft);
+      used = used || part.submits;
+    }
 
     if (!copies && !used)
     {
-      for (Active &part : active)
-      {
-        if (part.region->present[index])
-          part.inputindex++;
-      }
       progress.Add(blocklength);
       continue;
     }
@@ -559,14 +517,8 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
 
     for (Active &part : active)
     {
-      if (!part.region->present[index])
-        continue;
-
-      const size_t len = active_length(part);
-      if (len == 0)
-        part.inputindex++;
-      else
-        submit(part, (const u8*)inputbuffer + part.skip, len);
+      if (part.submits)
+        submit(part, (const u8*)inputbuffer + part.skip, part.dataleft);
     }
 
     bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
@@ -615,21 +567,17 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
   // For each output block that has been recomputed
   for (Active &part : active)
   {
-    Processor &processor = *part.region->processor;
+    FactoredProcessor &processor = *part.region->processor;
     const u64 offset = blockoffset + part.skip;
 
     for (u32 outputindex=0; outputindex<part.region->outputblocks.size(); outputindex++)
     {
       // Take the accumulated output block from the processor
-      const void *outbuf = processor.PeekOutput(outputindex);
+      const void *outbuf = processor.GetOutput(outputindex, outputbuffer.get());
       if (outbuf == NULL)
       {
-        if (!processor.GetOutput(outputindex, outputbuffer.get()))
-        {
-          settings.errorlog.Record(ecProcessorFailed, "The processor could not return the rebuilt data");
-          return false;
-        }
-        outbuf = outputbuffer.get();
+        settings.errorlog.Record(ecProcessorFailed, "The processor could not return the rebuilt data");
+        return false;
       }
 
       // Write the data to the target file
