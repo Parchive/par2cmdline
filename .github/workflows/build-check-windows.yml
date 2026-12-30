@@ -20,8 +20,8 @@ jobs:
     - name: Run Tests
       run: ctest --test-dir build-cmake -C Release --output-on-failure
 
-    - name: Test the tool with supplied backends
+    - name: Build and test without the reference backends
       run: |
-        cmake -S tests/embed -B out/embed -A x64 -DPAR2_KEEP_ASSERTS=ON
-        cmake --build out/embed --config Release --target par2 -j
-        ctest --test-dir out/embed -C Release --output-on-failure -R "^(test[0-9]|supplied)"
+        cmake -S tests/embed -B out/embed -A x64 -DPAR2_KEEP_ASSERTS=ON -DPAR2_REFERENCE_PROCESSOR=OFF -DPAR2_REFERENCE_HASHER=OFF -DPAR2_REFERENCE_MD5=OFF
+        cmake --build out/embed --config Release -j
+        ctest --test-dir out/embed -C Release --output-on-failure

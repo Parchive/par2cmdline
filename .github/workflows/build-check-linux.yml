@@ -45,6 +45,20 @@ jobs:
         cmake --build out/embed --target par2
         ctest --test-dir out/embed --output-on-failure -R "^(test[0-9]|supplied)"
 
+    - name: Build and test without the reference backends
+      run: |
+        cmake -S tests/embed -B out/embed-none -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAR2_KEEP_ASSERTS=ON \
+          -DPAR2_REFERENCE_PROCESSOR=OFF -DPAR2_REFERENCE_HASHER=OFF -DPAR2_REFERENCE_MD5=OFF
+        cmake --build out/embed-none
+        ctest --test-dir out/embed-none --output-on-failure
+
+    - name: Build and test without the reference processor
+      run: |
+        cmake -S tests/embed -B out/embed-processor -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAR2_KEEP_ASSERTS=ON \
+          -DPAR2_REFERENCE_PROCESSOR=OFF
+        cmake --build out/embed-processor --target embed_test par2cli
+        ctest --test-dir out/embed-processor --output-on-failure -R embed
+
   build-check-linux-threads:
     name: build-check-linux (${{ matrix.threads }} thread default)
 
