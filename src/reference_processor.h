@@ -50,6 +50,8 @@ public:
     , drained()
     , worker()
   {
+    rs.BuildMultiplyTable();
+
     worker = std::thread(&ReferenceProcessor::Serve, this);
   }
 

@@ -25,13 +25,22 @@
 #include <new>
 
 // Replaces the operator new of the test which includes this with one a test can
-// make fail
+// make fail, or count the allocations of one size from
 
 // How many more allocations succeed before one fails, or negative for all
 static std::atomic<int> allocationsleft(-1);
 
+// The size of the allocations to count, or zero for none
+static std::atomic<std::size_t> countedsize(0);
+
+// How many there have been
+static std::atomic<unsigned int> countedallocations(0);
+
 static void *Allocate(const std::size_t size)
 {
+  if (size != 0 && size == countedsize.load())
+    ++countedallocations;
+
   if (allocationsleft.load() >= 0 && allocationsleft.fetch_sub(1) == 0)
     return 0;
 

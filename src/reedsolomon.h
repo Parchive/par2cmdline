@@ -80,6 +80,10 @@ public:
   // The matrix coefficient for one input block against one output block
   typename g::ValueType GetFactor(u32 inputindex, u32 outputindex) const;
 
+  // Build the table MultiplyAdd uses, unless it has been already. Call this
+  // before using MultiplyAdd from several threads.
+  void BuildMultiplyTable(void);
+
   // Multiply a block of data by one coefficient and add it to the output
   bool MultiplyAdd(typename g::ValueType factor,
                    size_t size,
@@ -132,7 +136,7 @@ protected:
   // values are obtained from outputrows[]).
 
 #ifdef LONGMULTIPLY
-  GaloisLongMultiplyTable<g> *glmt;  // A multiplication table used by Process()
+  GaloisLongMultiplyTable<g> *glmt;  // A multiplication table used by Process(), or null until it is needed
 #endif
 
 private:
@@ -163,7 +167,7 @@ inline ReedSolomon<g>::ReedSolomon(void)
   leftmatrix = 0;
 
 #ifdef LONGMULTIPLY
-  glmt = new GaloisLongMultiplyTable<g>;
+  glmt = 0;
 #endif
 }
 
@@ -189,15 +193,25 @@ inline bool ReedSolomon<g>::Process(size_t size, u32 inputindex, const void *inp
 }
 
 template<class g>
+inline void ReedSolomon<g>::BuildMultiplyTable(void)
+{
+#ifdef LONGMULTIPLY
+  if (glmt == 0)
+    glmt = new GaloisLongMultiplyTable<g>;
+#endif
+}
+
+template<class g>
 inline bool ReedSolomon<g>::MultiplyAdd(typename g::ValueType factor, size_t size, const void *inputbuffer, void *outputbuffer)
 {
-	// Optimization: it occurs frequently the function exits early on, so inline the start.
-	// This resulted in a speed gain of approx. 8% in repairing.
+  // Optimization: it occurs frequently the function exits early on, so inline the start.
+  // This resulted in a speed gain of approx. 8% in repairing.
 
-	// Do nothing if the factor happens to be 0
-	if (factor == 0)
-		return eSuccess;
-	return this->InternalProcess (g(factor), size, inputbuffer, outputbuffer);
+  // Do nothing if the factor happens to be 0
+  if (factor == 0)
+    return eSuccess;
+  BuildMultiplyTable();
+  return this->InternalProcess (g(factor), size, inputbuffer, outputbuffer);
 }
 
 template<class g>

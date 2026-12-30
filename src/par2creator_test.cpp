@@ -24,6 +24,8 @@
 
 #include "libpar2internal.h"
 
+#include "failingnew.h"
+
 using namespace par2;
 
 
@@ -350,6 +352,101 @@ int test3() {
   return failed;
 }
 
+// Multiplies nothing, and takes or declines every offer
+class IdleProcessor : public Processor
+{
+public:
+  explicit IdleProcessor(bool _takes) : takes(_takes) {}
+
+  bool Init(size_t, u32) override {return true;}
+  void SetChunkLength(size_t length) override {chunklength = length;}
+  void ResetOutput(void) override {}
+  bool OfferRecoveryExponents(u32, const u16 *, u32) override {return takes;}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *, size_t, u32, const u16 *) override
+  {
+    std::promise<void> processed;
+    processed.set_value();
+    return processed.get_future();
+  }
+  void EndInput(void) override {}
+  bool GetOutput(u32, void *out) override {memset(out, 0, chunklength); return true;}
+
+private:
+  const bool takes;
+  size_t     chunklength = 0;
+};
+
+// The matrix is solved once however many chunks need it, and only the built in
+// processor needs the multiply table
+int test4() {
+  const std::string datafile = "par2creator_test4.data";
+  const u64 blocksize = 262144;
+  const u32 recoveryblocks = 9;
+  WriteTestFile(datafile, 5 * blocksize);
+
+  class SolveCounter : public Par2Observer
+  {
+  public:
+    void OnProgress(Phase phase, u32 thousandths) override
+    {
+      if (phase == phConstructing && thousandths == 1000)
+        ++solved;
+    }
+    std::atomic<u32> solved{0};
+  };
+
+  struct Case {
+    const char *name;
+    bool        supplied;
+    bool        takes;
+    u32         matrices;
+    u32         tables;
+  };
+  const Case cases[] = {
+    {"the built in processor", false, false, 1, 1},
+    {"a processor which declines", true, false, 1, 0},
+    {"a processor which takes every offer", true, true, 0, 0},
+  };
+
+  int failed = 0;
+  countedsize = sizeof(GaloisLongMultiplyTable<Galois16>);
+
+  for (const Case &testcase : cases) {
+    Backends backends;
+    if (testcase.supplied) {
+      backends.processor = [&](const ProcessorConfig &) {
+        return std::unique_ptr<Processor>(new IdleProcessor(testcase.takes));
+      };
+    }
+
+    countedallocations = 0;
+    SolveCounter counter;
+    Par2Creator creator("", backends);
+    creator.SetObserver(&counter);
+    creator.SetSourceFiles({datafile});
+    creator.SetBlockSize(blocksize);
+    creator.SetRecoveryBlockCount(recoveryblocks);
+    creator.SetRecoveryFileScheme(scUniform, 1);
+    creator.SetMemoryLimit(smallestlimit);
+
+    const Result result = creator.Create("par2creator_test4");
+    const u32 tables = countedallocations;
+    TakeSet("par2creator_test4", recoveryblocks);
+
+    if (result != eSuccess || counter.solved != testcase.matrices || tables != testcase.tables) {
+      std::cerr << "creating with " << testcase.name << " returned " << result << ", having solved "
+                << counter.solved << " matrices and built " << tables << " multiply tables" << std::endl;
+      failed = 1;
+    }
+  }
+
+  countedsize = 0;
+  remove(datafile.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -363,6 +460,11 @@ int main() {
 
   if (test3()) {
     std::cerr << "FAILED: test3" << std::endl;
+    return 1;
+  }
+
+  if (test4()) {
+    std::cerr << "FAILED: test4" << std::endl;
     return 1;
   }
 
