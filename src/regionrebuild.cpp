@@ -400,7 +400,7 @@ bool RegionRebuild::ProcessData(u64 blockoffset, size_t blocklength, ProgressMet
     RepairRegion *region;
     size_t        skip;        // Where it starts in the chunk
     size_t        length;      // How much of the chunk it covers
-    u32           inputindex;  // Its next submission
+    u32           inputindex;  // Next input column (counting skipped zero-padding blocks too)
   };
 
   std::vector<Active> active;

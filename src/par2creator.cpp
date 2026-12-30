@@ -1123,14 +1123,14 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     if (IsCancelled())
       break;
 
-    const u64 sourcelen = sourceblock->GetLength();
-    const size_t datalen = sourcelen > blockoffset
-      ? (size_t)std::min<u64>(blocklength, sourcelen - blockoffset)
-      : 0;
+    // The built-in processor is given no more than the block's data, in whole
+    // words of the multiply, and an application's the whole chunk.
+    const u64 dataleft = sourceblock->GetLength() > blockoffset ? sourceblock->GetLength() - blockoffset : 0;
+    const size_t processlength = backends.processor
+      ? blocklength
+      : (size_t)std::min<u64>(blocklength, (dataleft + 3) & ~(u64)3);
 
-    // ResetOutput already supplies zero for trailing padding. Application
-    // processors still expect the full input count and chunk length.
-    if (!backends.processor && datalen == 0 && !deferhashcomputation)
+    if (processlength == 0)
     {
       progress.Add(blocklength);
       continue;
@@ -1188,33 +1188,23 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
       }
     }
 
-    // Multiply only up to the end of the source block's data in the built-in
-    // processor, rounded up to the 4-byte multiply word. ReadData zero-filled
-    // the padding bytes up to blocklength.
-    const size_t processlength = backends.processor
-      ? blocklength
-      : std::min(blocklength, (datalen + 3) & ~(size_t)3);
+    // Look up the matrix column and process the data against every output block
+    u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * recoveryblockcount];
 
-    if (processlength > 0)
+    if (!ownfactors)
     {
-      // Look up the matrix column and process the data against every output block
-      u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * recoveryblockcount];
-
-      if (!ownfactors)
-      {
-        for (u32 outputblock=0; outputblock<recoveryblockcount; outputblock++)
-          column[outputblock] = rs.GetFactor(inputblock, outputblock);
-      }
-
-      processor->WaitForAdd();
-      bufferfree[bufferindex] = processor->AddInput(inputbuffer, processlength, inputblock, column);
-      bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
+      for (u32 outputblock=0; outputblock<recoveryblockcount; outputblock++)
+        column[outputblock] = rs.GetFactor(inputblock, outputblock);
     }
+
+    processor->WaitForAdd();
+    bufferfree[bufferindex] = processor->AddInput(inputbuffer, processlength, inputblock, column);
+    bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
 
     progress.Add(blocklength);
 
     // Work out which source file the next block belongs to
-    if (deferhashcomputation && ++sourceindex >= (*sourcefile)->BlockCount())
+    if (++sourceindex >= (*sourcefile)->BlockCount())
     {
       sourceindex = 0;
       ++sourcefile;

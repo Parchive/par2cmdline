@@ -3365,7 +3365,7 @@ int testPaddedSlices()
     name + ".a", name + ".b", name + ".c", name + ".d", name + ".e", name + ".f"
   };
   const std::vector<size_t> sizes = {5001, 5002, 5003, mib/2, mib + 1, 4*mib};
-  const std::string index = name + ".par2", volume = name + ".vol0+2.par2";
+  const std::string index = name + ".par2", volume = name + ".vol1+2.par2";
   auto cleanup = [&]() {
     for (const auto &file : files) {
       remove(file.c_str());
@@ -3374,21 +3374,12 @@ int testPaddedSlices()
     remove(index.c_str());
     remove(volume.c_str());
   };
-  auto read = [](const std::string &file) {
-    std::ifstream in(file, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  };
   cleanup();
-  std::vector<std::string> originals;
+  std::vector<std::vector<char> > originals;
   for (size_t i = 0; i < files.size(); ++i) {
-    std::string data(sizes[i], '\0');
-    for (size_t j = 0; j < data.size(); ++j)
-      data[j] = (char)(j * 31 + j / 257 + 17 * i + 1);
-    originals.push_back(data);
-    if (!(std::ofstream(files[i], std::ios::binary) << data)) {
-      cleanup();
-      return 1;
-    }
+    const std::string data = TestData(sizes[i], (int)(31 + 6 * i));
+    WriteTestFile(files[i], data);
+    originals.emplace_back(data.begin(), data.end());
   }
 
   auto sources = files;
@@ -3405,6 +3396,7 @@ int testPaddedSlices()
     creator.SetSourceFiles(sources);
     creator.SetBlockSize(4*mib);
     creator.SetRecoveryBlockCount(2);
+    creator.SetFirstRecoveryBlock(1);
     creator.SetRecoveryFileScheme(scUniform, 1);
     creator.SetMemoryLimit(memory);
     return creator.Create(name) == eSuccess;
@@ -3413,13 +3405,13 @@ int testPaddedSlices()
     // Use the custom processor (which always processes full chunks) as reference.
     if (!create(custom, 16*mib))
       return false;
-    const std::string reference = read(volume), packets = read(index);
+    const std::vector<char> reference = ReadFile(volume), packets = ReadFile(index);
     if (reference.empty() || packets.empty())
       return false;
 
     for (size_t memory : {16*mib, mib}) {
       for (const auto &backends : {Backends(), custom}) {
-        if (!create(backends, memory) || read(index) != packets || read(volume) != reference) {
+        if (!create(backends, memory) || ReadFile(index) != packets || ReadFile(volume) != reference) {
           std::cerr << "Trimmed creation changed the recovery set (memory=" << memory << ")" << std::endl;
           return false;
         }
@@ -3428,7 +3420,7 @@ int testPaddedSlices()
         Par2Verifier verifier("", backends);
         verifier.SetMemoryLimit(memory);
         if (verifier.AddPar2File(index, true) != eSuccess || verifier.Verify() != eRepairPossible ||
-            verifier.Repair() != eSuccess || read(files[4]) != originals[4] || read(files[5]) != originals[5]) {
+            verifier.Repair() != eSuccess || ReadFile(files[4]) != originals[4] || ReadFile(files[5]) != originals[5]) {
           std::cerr << "Repair did not restore both files (memory=" << memory << ")" << std::endl;
           return false;
         }
@@ -3436,8 +3428,8 @@ int testPaddedSlices()
     }
 
     // Three regions share 1 MiB of output. In the third 512 KiB chunk,
-    // file e has one byte left, but the damaged range starts past it.
-    const std::vector<Par2ByteRange> damage = {{0, mib}, {mib + 4096, mib/4}, {2*mib, mib/4}};
+    // the first range covers the last byte of file e and the second starts past it.
+    const std::vector<Par2ByteRange> damage = {{0, mib + 1024}, {mib + 4096, mib/4}, {2*mib, mib/4}};
     {
       std::fstream out(files[5], std::ios::binary | std::ios::in | std::ios::out);
       for (const auto &range : damage) {
@@ -3451,7 +3443,7 @@ int testPaddedSlices()
     repair.SetInPlaceRepair(true);
     repair.SetMemoryLimit(mib);
     if (repair.AddPar2File(index, true) != eSuccess || !repair.SetDamagedRanges(files[5], damage) ||
-        repair.Verify() != eRepairPossible || repair.Repair() != eSuccess || read(files[5]) != originals[5]) {
+        repair.Verify() != eRepairPossible || repair.Repair() != eSuccess || ReadFile(files[5]) != originals[5]) {
       std::cerr << "In-place repair failed across a padding boundary" << std::endl;
       return false;
     }
@@ -3460,10 +3452,10 @@ int testPaddedSlices()
     sources.pop_back();
     if (!create(custom, 16*mib))
       return false;
-    const std::string padded = read(volume);
-    if (padded.empty() || !create(Backends(), 16*mib) || read(volume) != padded ||
-        !create(Backends(), mib) || read(volume) != padded ||
-        !create(custom, mib) || read(volume) != padded) {
+    const std::vector<char> padded = ReadFile(volume);
+    if (padded.empty() || !create(Backends(), 16*mib) || ReadFile(volume) != padded ||
+        !create(Backends(), mib) || ReadFile(volume) != padded ||
+        !create(custom, mib) || ReadFile(volume) != padded) {
       std::cerr << "An all-padding pass changed the recovery data" << std::endl;
       return false;
     }

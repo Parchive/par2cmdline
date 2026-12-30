@@ -29,7 +29,8 @@ namespace par2
 // alive from one submission to the next, and keeps the accumulated output
 // blocks in one buffer. AddInput queues a submission and returns, the block
 // being multiplied on the thread this holds while the caller reads the next
-// one.
+// one. Unlike a general Processor, AddInput may be given less than a chunk, or
+// omitted for a block, where the remaining bytes are zero.
 class ReferenceProcessor : public Processor
 {
 public:
