@@ -686,7 +686,7 @@ bool CommandLine::ReadArgs(int argc, const char * const *argv)
       serr << "Cannot specify recovery block count unless creating." << std::endl;
       return false;
     }
-    if (!ParseNumber(value("recovery-blocks"), 32768, number))
+    if (!ParseNumber(value("recovery-blocks"), 65535, number))
     {
       invalid("recovery-blocks", value("recovery-blocks"));
       return false;
@@ -702,7 +702,7 @@ bool CommandLine::ReadArgs(int argc, const char * const *argv)
       serr << "Cannot specify first block number unless creating." << std::endl;
       return false;
     }
-    if (!ParseNumber(value("first-recovery-block"), 32768, number))
+    if (!ParseNumber(value("first-recovery-block"), 65535, number))
     {
       invalid("first-recovery-block", value("first-recovery-block"));
       return false;

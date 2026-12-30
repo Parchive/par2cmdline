@@ -552,6 +552,12 @@ int test9() {
     return 1;
   if (test9_helper("par2 create -b40000 foo.par2 input1.txt input2.txt"))
     return 1;
+  if (test9_helper("par2 create -c65536 foo.par2 input1.txt input2.txt"))
+    return 1;
+  if (test9_helper("par2 create -f65536 foo.par2 input1.txt input2.txt"))
+    return 1;
+  if (test9_helper("par2 create -f65535 -c1 foo.par2 input1.txt input2.txt"))
+    return 1;
   if (test9_helper("par2 create -r5 --redundancy-size 1k foo.par2 input1.txt input2.txt"))
     return 1;
   if (test9_helper("par2 create --redundancy-size 1x foo.par2 input1.txt input2.txt"))
@@ -1189,6 +1195,37 @@ int test10() {
 		    default_recoveryfilescheme,
 		    default_recoveryfilecount,
 		    default_recoveryblockcount)) {
+    return 1;
+  }
+  // a set can have 65535 recovery blocks, more than the 32768 source blocks
+  if (test10_helper("par2 create -c65535 foo.par2 input1.txt input2.txt",
+		    default_noiselevel,
+		    default_memorylimit,
+		    default_basepath,
+		    default_nthreads,
+		    default_filethreads,
+		    default_parfilename,
+		    default_extrafiles,
+		    default_blocksize,
+		    default_firstblock,
+		    default_recoveryfilescheme,
+		    default_recoveryfilecount,
+		    65535)) {
+    return 1;
+  }
+  if (test10_helper("par2 create -f65534 -c1 foo.par2 input1.txt input2.txt",
+		    default_noiselevel,
+		    default_memorylimit,
+		    default_basepath,
+		    default_nthreads,
+		    default_filethreads,
+		    default_parfilename,
+		    default_extrafiles,
+		    default_blocksize,
+		    65534,
+		    default_recoveryfilescheme,
+		    default_recoveryfilecount,
+		    1)) {
     return 1;
   }
   if (test10_helper("par2 create -u foo.par2 input1.txt input2.txt",
