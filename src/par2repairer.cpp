@@ -3701,11 +3701,11 @@ bool Par2Repairer::VerifyInPlaceFile(Par2RepairerSourceFile *sourcefile, Progres
     return false;
 
   std::unique_ptr<Hasher> hasher = NewHasher(backends);
-  if (!hasher || !hasher->Init(filesize, (size_t)blocksize, false))
-  {
-    hasher = NewHasher(Backends());
-    hasher->Init(filesize, (size_t)blocksize, false);
-  }
+  if (hasher && !hasher->Init(filesize, (size_t)blocksize, false))
+    hasher.reset();
+
+  // Checks the blocks where there is no hasher which takes the file on
+  const std::unique_ptr<MD5Stream> md5 = NewMD5Stream(backends);
 
   // A buffer the scan reads into, which the memory limit sized, when there is
   // one large enough
@@ -3763,8 +3763,13 @@ bool Par2Repairer::VerifyInPlaceFile(Par2RepairerSourceFile *sourcefile, Progres
     if (length < blocksize)
       memset(&buffer[length], 0, (size_t)blocksize - length);
 
+    const FILEVERIFICATIONENTRY *entry = verificationpacket->VerificationEntry(blocknumber);
     char matched = 0;
-    hasher->CheckBlocks(buffer, 1, 0, verificationpacket->VerificationEntry(blocknumber), &matched);
+    if (hasher)
+      hasher->CheckBlocks(buffer, 1, 0, entry, &matched);
+    else
+      matched = entry->crc == (~0 ^ CRCUpdateBlock(~0, (size_t)blocksize, buffer))
+                && entry->hash == MD5Of(*md5, buffer, (size_t)blocksize);
 
     sb->ClearLocation();
     if (matched)
