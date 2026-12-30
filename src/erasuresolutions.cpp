@@ -33,7 +33,7 @@ Result ErasureSolutions::Solve(const std::vector<bool> &present,
 {
   solution = ErasureSolution();
 
-  const ReedSolomon<Galois16> *matrix = 0;
+  const FactorMatrix *matrix = 0;
 
   // Offer the erasure pattern, so that an implementation able to solve it for
   // itself is not made to wait for the matrix to be inverted only to read
@@ -41,10 +41,15 @@ Result ErasureSolutions::Solve(const std::vector<bool> &present,
   std::vector<u16> exponents = available;
   if (!processor.OfferErasures(present, exponents))
   {
-    const Result solved = Matrix(present, available, observer, verbosity, errorlog, matrix);
-    if (solved != eSuccess)
-      return solved;
+    std::unique_ptr<FactorMatrix> &solved = matrices[present];
+    if (!solved)
+    {
+      const Result result = SolveMissingBlocks(present, available, observer, verbosity, errorlog, solved);
+      if (result != eSuccess)
+        return result;
+    }
 
+    matrix = solved.get();
     exponents = matrix->UsedExponents();
   }
 
@@ -56,50 +61,6 @@ Result ErasureSolutions::Solve(const std::vector<bool> &present,
 
   solution.exponents = std::move(exponents);
   solution.matrix = matrix;
-  return eSuccess;
-}
-
-Result ErasureSolutions::Matrix(const std::vector<bool>      &present,
-                                const std::vector<u16>       &available,
-                                Par2Observer                 *observer,
-                                Verbosity                     verbosity,
-                                ErrorLog                     &errorlog,
-                                const ReedSolomon<Galois16> *&matrix)
-{
-  std::unique_ptr<ReedSolomon<Galois16> > &solved = matrices[present];
-
-  if (!solved)
-  {
-    std::unique_ptr<ReedSolomon<Galois16> > rs(new ReedSolomon<Galois16>);
-
-    // Set the number of source blocks and which of them are present
-    if (!rs->SetInput(present))
-    {
-      errorlog.Record(ecInternalError, "Could not give the source blocks to the Reed Solomon matrix");
-      return eLogicError;
-    }
-
-    // Every recovery block loaded is offered, those beyond the number missing
-    // standing in for any which cannot rebuild what is missing
-    for (u16 exponent : available)
-    {
-      if (!rs->SetOutput(true, exponent))
-      {
-        errorlog.Record(ecInternalError, "Could not give a recovery block to the Reed Solomon matrix");
-        return eLogicError;
-      }
-    }
-
-    if (!rs->Compute(observer, verbosity))
-    {
-      errorlog.Record(ecRecoveryUnsolvable, "The recovery blocks loaded cannot rebuild this combination of missing blocks");
-      return eRepairNotPossible;
-    }
-
-    solved = std::move(rs);
-  }
-
-  matrix = solved.get();
   return eSuccess;
 }
 

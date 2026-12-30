@@ -45,7 +45,6 @@ FactoredProcessor::FactoredProcessor(Par2Observer                     *observer,
 , reference(false)
 , solutions(std::move(solutions))
 , creatematrix()
-, solved(false)
 , matrix(0)
 , factors()
 , processor()
@@ -60,9 +59,7 @@ bool FactoredProcessor::Build(const std::function<std::unique_ptr<Processor>(con
   outputcount = _outputcount;
   reference = !factory;
 
-  processor = factory
-    ? factory(config)
-    : std::unique_ptr<Processor>(new ReferenceProcessor(solutions->Multiplier(), config.numthreads));
+  processor = NewProcessor(factory, config, solutions->Multiplier());
 
   if (!processor)
   {
@@ -99,23 +96,12 @@ bool FactoredProcessor::SetRecoveryExponents(u32 inputcount, const std::vector<u
     return true;
   }
 
-  if (!solved)
-  {
-    bool computed = creatematrix.SetInput(inputcount);
-    for (u16 exponent : exponents)
-      computed = computed && creatematrix.SetOutput(false, exponent);
-    computed = computed && creatematrix.Compute(observer, verbosity);
+  if (!creatematrix)
+    creatematrix = SolveRecoveryBlocks(inputcount, exponents, observer, verbosity, errorlog);
+  if (!creatematrix)
+    return false;
 
-    if (!computed)
-    {
-      errorlog.RecordIfNone(ecProcessorFailed, "Could not compute the Reed Solomon matrix");
-      return false;
-    }
-
-    solved = true;
-  }
-
-  UseMatrix(&creatematrix);
+  UseMatrix(creatematrix.get());
   return true;
 }
 
@@ -131,7 +117,7 @@ Result FactoredProcessor::SetErasures(const std::vector<bool> &present, std::vec
   return eSuccess;
 }
 
-void FactoredProcessor::UseMatrix(const ReedSolomon<Galois16> *_matrix)
+void FactoredProcessor::UseMatrix(const FactorMatrix *_matrix)
 {
   matrix = _matrix;
   if (matrix)
@@ -161,8 +147,7 @@ std::future<void> FactoredProcessor::AddInput(const void *data, u64 datalength)
   if (matrix)
   {
     column = &factors[(size_t)(submission % NUM_TRANSFER_BUFFERS) * outputcount];
-    for (u32 outputindex=0; outputindex<outputcount; outputindex++)
-      column[outputindex] = matrix->GetFactor(inputindex, outputindex);
+    matrix->GetFactors(inputindex, outputcount, column);
   }
 
   processor->WaitForAdd();

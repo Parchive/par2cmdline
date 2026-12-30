@@ -23,6 +23,8 @@
 #include <iterator>
 
 #include "libpar2internal.h"
+#include "reference_hasher.h"
+#include "reference_processor.h"
 
 #include "failingnew.h"
 

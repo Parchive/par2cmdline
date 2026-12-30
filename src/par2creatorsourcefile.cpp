@@ -277,11 +277,7 @@ void Par2CreatorSourceFile::StoreFileId(MD5Stream &md5)
 
 bool Par2CreatorSourceFile::CreateHasher(u64 blocksize, const Backends &backends)
 {
-  HasherConfig config;
-
-  hasher = backends.hasher
-    ? backends.hasher(config)
-    : std::unique_ptr<Hasher>(new ReferenceHasher());
+  hasher = NewHasher(backends);
 
   return hasher && hasher->Init(filesize, (size_t)blocksize, true);
 }

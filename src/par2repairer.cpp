@@ -2417,11 +2417,7 @@ bool Par2Repairer::ScanDataFileAligned(DiskFile               *diskfile,   // [i
 
   for (u32 i = 0; i < blockpool->ThreadCount() + filethreads; ++i)
   {
-    HasherConfig config;
-
-    std::unique_ptr<Hasher> hasher = backends.hasher
-      ? backends.hasher(config)
-      : std::unique_ptr<Hasher>(new ReferenceHasher());
+    std::unique_ptr<Hasher> hasher = NewHasher(backends);
 
     if (!hasher || !hasher->Init(filesize, (size_t)blocksize, false))
       return false;
@@ -3704,10 +3700,10 @@ bool Par2Repairer::VerifyInPlaceFile(Par2RepairerSourceFile *sourcefile, Progres
   if (!targetfile->Open())
     return false;
 
-  std::unique_ptr<Hasher> hasher(backends.hasher ? backends.hasher(HasherConfig()) : nullptr);
+  std::unique_ptr<Hasher> hasher = NewHasher(backends);
   if (!hasher || !hasher->Init(filesize, (size_t)blocksize, false))
   {
-    hasher.reset(new ReferenceHasher());
+    hasher = NewHasher(Backends());
     hasher->Init(filesize, (size_t)blocksize, false);
   }
 

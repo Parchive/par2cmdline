@@ -30,8 +30,7 @@
 
 #include "erasuresolutions.h"
 #include "errorlog.h"
-#include "galois.h"
-#include "reedsolomon.h"
+#include "factormatrix.h"
 
 namespace par2
 {
@@ -98,7 +97,7 @@ private:
   size_t SubmittedLength(u64 datalength) const;
 
   // Take factors from a matrix, or give the processor none where it is null
-  void UseMatrix(const ReedSolomon<Galois16> *matrix);
+  void UseMatrix(const FactorMatrix *matrix);
 
   Par2Observer                     *observer;     // Notified of progress, or 0
   Verbosity                         verbosity;    // How much detail it is given
@@ -111,9 +110,8 @@ private:
   bool                              reference;    // Whether the processor is the reference processor
 
   std::shared_ptr<ErasureSolutions> solutions;    // The matrices of a region rebuild, and the reference processor's multiply table
-  ReedSolomon<Galois16>             creatematrix; // The matrix of a create
-  bool                              solved;       // Whether creatematrix has been
-  const ReedSolomon<Galois16>      *matrix;       // The matrix in use, or null when the processor has its own factors
+  std::unique_ptr<FactorMatrix>     creatematrix; // The matrix of a create, once it is solved
+  const FactorMatrix               *matrix;       // The matrix in use, or null when the processor has its own factors
   std::vector<u16>                  factors;      // A matrix column for each submission which can be unfinished
 
   // Destroyed before the factors and multiply table it reads

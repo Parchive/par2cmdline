@@ -161,6 +161,7 @@ add_library(libpar2 STATIC
   src/erasuresolutions.cpp src/erasuresolutions.h
   src/errorlog.h
   src/factoredprocessor.cpp src/factoredprocessor.h
+  src/factormatrix.cpp src/factormatrix.h
   src/filechecksummer.cpp src/filechecksummer.h
   src/filenamematcher.cpp src/filenamematcher.h
   src/galois.cpp src/galois.h
@@ -176,6 +177,7 @@ add_library(libpar2 STATIC
   src/foreach_parallel.h
   src/bufferpool.h
   src/taskpool.h
+  src/referencebackends.cpp src/referencebackends.h
   src/reference_hasher.h
   src/reference_md5stream.h
   src/reference_processor.h

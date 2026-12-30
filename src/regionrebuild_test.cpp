@@ -27,6 +27,7 @@
 #include <thread>
 
 #include "libpar2internal.h"
+#include "reference_processor.h"
 #include "regionrebuild.h"
 
 #include "failingnew.h"
