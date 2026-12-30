@@ -160,6 +160,7 @@ add_library(libpar2 STATIC
   src/damageplan.cpp src/damageplan.h
   src/erasuresolutions.cpp src/erasuresolutions.h
   src/errorlog.h
+  src/factoredprocessor.cpp src/factoredprocessor.h
   src/filechecksummer.cpp src/filechecksummer.h
   src/filenamematcher.cpp src/filenamematcher.h
   src/galois.cpp src/galois.h
