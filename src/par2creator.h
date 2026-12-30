@@ -173,7 +173,7 @@ protected:
 
   std::atomic<bool> cancelled; // Set by Cancel from any thread
 
-  u32 totalthreads;            // Number of threads the whole create may use
+  u32 totalthreads;            // Main processing threads (deferred hashing may use one extra worker)
   u32 filethreads;             // Number of threads for file processing
 
   u64 blocksize;      // The size of each block.
