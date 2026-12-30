@@ -1123,6 +1123,19 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     if (IsCancelled())
       break;
 
+    // The built-in processor is given no more than the block's data, in whole
+    // words of the multiply, and an application's the whole chunk.
+    const u64 dataleft = sourceblock->GetLength() > blockoffset ? sourceblock->GetLength() - blockoffset : 0;
+    const size_t processlength = backends.processor
+      ? blocklength
+      : (size_t)std::min<u64>(blocklength, (dataleft + 3) & ~(u64)3);
+
+    if (processlength == 0)
+    {
+      progress.Add(blocklength);
+      continue;
+    }
+
     // Are we reading from a new file?
     if (lastopenfile != (*sourceblock).GetDiskFile())
     {
@@ -1185,7 +1198,7 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
     }
 
     processor->WaitForAdd();
-    bufferfree[bufferindex] = processor->AddInput(inputbuffer, blocklength, inputblock, column);
+    bufferfree[bufferindex] = processor->AddInput(inputbuffer, processlength, inputblock, column);
     bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
 
     progress.Add(blocklength);

@@ -3311,6 +3311,165 @@ int testDeferredHashing(size_t blocksize) {
   return failed;
 }
 
+// An application may rely on receiving the advertised number of inputs,
+// in order, even when a whole chunk is padding.
+class OrderedProcessor : public Processor
+{
+public:
+  OrderedProcessor(u32 threads, u32 *built, u32 expected, bool &valid)
+    : rs(), inner(rs, threads), expected(expected), valid(valid) {++*built;}
+
+  bool Init(size_t maxlength, u32 outputcount) override {return inner.Init(maxlength, outputcount);}
+  void ResetOutput(void) override {inner.ResetOutput();}
+  void WaitForAdd(void) override {inner.WaitForAdd();}
+  bool GetOutput(u32 index, void *out) override {return inner.GetOutput(index, out);}
+
+  void SetChunkLength(size_t length) override
+  {
+    chunk = length;
+    next = 0;
+    inner.SetChunkLength(length);
+  }
+
+  std::future<void> AddInput(const void *data, size_t length, u32 index, const u16 *factors) override
+  {
+    if (index != next || length != chunk)
+      valid = false;
+    ++next;
+    return inner.AddInput(data, length, index, factors);
+  }
+
+  void EndInput() override
+  {
+    inner.EndInput();
+    if (next != expected)
+      valid = false;
+  }
+
+private:
+  ReedSolomon<Galois16> rs;
+  ReferenceProcessor inner;
+  u32 expected, next = 0;
+  size_t chunk = 0;
+  bool &valid;
+};
+
+// With two recovery blocks and 1 MiB of memory, each pass covers 512 KiB.
+// Include odd lengths (mod 4 = 1, 2, 3), a file ending at a pass boundary,
+// and one with a single byte left in a later pass.
+int testPaddedSlices()
+{
+  const size_t mib = 1024 * 1024;
+  const std::string name = "libpar2_padding";
+  const std::vector<std::string> files = {
+    name + ".a", name + ".b", name + ".c", name + ".d", name + ".e", name + ".f"
+  };
+  const std::vector<size_t> sizes = {5001, 5002, 5003, mib/2, mib + 1, 4*mib};
+  const std::string index = name + ".par2", volume = name + ".vol1+2.par2";
+  auto cleanup = [&]() {
+    for (const auto &file : files) {
+      remove(file.c_str());
+      remove((file + ".1").c_str());
+    }
+    remove(index.c_str());
+    remove(volume.c_str());
+  };
+  cleanup();
+  std::vector<std::vector<char> > originals;
+  for (size_t i = 0; i < files.size(); ++i) {
+    const std::string data = TestData(sizes[i], (int)(31 + 6 * i));
+    WriteTestFile(files[i], data);
+    originals.emplace_back(data.begin(), data.end());
+  }
+
+  auto sources = files;
+  bool valid = true;
+  u32 built = 0;
+  Backends custom;
+  custom.processor = [&](const ProcessorConfig &config) {
+    return std::make_unique<OrderedProcessor>(config.numthreads, &built, (u32)sources.size(), valid);
+  };
+  auto create = [&](const Backends &backends, size_t memory) {
+    remove(index.c_str());
+    remove(volume.c_str());
+    Par2Creator creator("", backends);
+    creator.SetSourceFiles(sources);
+    creator.SetBlockSize(4*mib);
+    creator.SetRecoveryBlockCount(2);
+    creator.SetFirstRecoveryBlock(1);
+    creator.SetRecoveryFileScheme(scUniform, 1);
+    creator.SetMemoryLimit(memory);
+    return creator.Create(name) == eSuccess;
+  };
+  auto check = [&]() {
+    // Use the custom processor (which always processes full chunks) as reference.
+    if (!create(custom, 16*mib))
+      return false;
+    const std::vector<char> reference = ReadFile(volume), packets = ReadFile(index);
+    if (reference.empty() || packets.empty())
+      return false;
+
+    for (size_t memory : {16*mib, mib}) {
+      for (const auto &backends : {Backends(), custom}) {
+        if (!create(backends, memory) || ReadFile(index) != packets || ReadFile(volume) != reference) {
+          std::cerr << "Trimmed creation changed the recovery set (memory=" << memory << ")" << std::endl;
+          return false;
+        }
+        if (remove(files[4].c_str()) || remove(files[5].c_str()))
+          return false;
+        Par2Verifier verifier("", backends);
+        verifier.SetMemoryLimit(memory);
+        if (verifier.AddPar2File(index, true) != eSuccess || verifier.Verify() != eRepairPossible ||
+            verifier.Repair() != eSuccess || ReadFile(files[4]) != originals[4] || ReadFile(files[5]) != originals[5]) {
+          std::cerr << "Repair did not restore both files (memory=" << memory << ")" << std::endl;
+          return false;
+        }
+      }
+    }
+
+    // Three regions share 1 MiB of output. In the third 512 KiB chunk,
+    // the first range covers the last byte of file e and the second starts past it.
+    const std::vector<Par2ByteRange> damage = {{0, mib + 1024}, {mib + 4096, mib/4}, {2*mib, mib/4}};
+    {
+      std::fstream out(files[5], std::ios::binary | std::ios::in | std::ios::out);
+      for (const auto &range : damage) {
+        out.seekp(range.offset);
+        out << std::string(range.length, '\0');
+      }
+      if (!out)
+        return false;
+    }
+    Par2Verifier repair("");
+    repair.SetInPlaceRepair(true);
+    repair.SetMemoryLimit(mib);
+    if (repair.AddPar2File(index, true) != eSuccess || !repair.SetDamagedRanges(files[5], damage) ||
+        repair.Verify() != eRepairPossible || repair.Repair() != eSuccess || ReadFile(files[5]) != originals[5]) {
+      std::cerr << "In-place repair failed across a padding boundary" << std::endl;
+      return false;
+    }
+
+    // Without the full block, later passes have no data to submit.
+    sources.pop_back();
+    if (!create(custom, 16*mib))
+      return false;
+    const std::vector<char> padded = ReadFile(volume);
+    if (padded.empty() || !create(Backends(), 16*mib) || ReadFile(volume) != padded ||
+        !create(Backends(), mib) || ReadFile(volume) != padded ||
+        !create(custom, mib) || ReadFile(volume) != padded) {
+      std::cerr << "An all-padding pass changed the recovery data" << std::endl;
+      return false;
+    }
+    if (!valid || built < 4) {
+      std::cerr << "A custom processor did not receive every input in order" << std::endl;
+      return false;
+    }
+    return true;
+  };
+  const bool ok = check();
+  cleanup();
+  return ok ? 0 : 1;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -3468,6 +3627,11 @@ int main() {
 
   if (testDeferredHashing(32 * 1024)) {
     std::cerr << "FAILED: testDeferredHashing" << std::endl;
+    return 1;
+  }
+
+  if (testPaddedSlices()) {
+    std::cerr << "FAILED: testPaddedSlices" << std::endl;
     return 1;
   }
 
