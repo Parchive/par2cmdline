@@ -94,6 +94,9 @@ The build takes the following options:
     -DPAR2_SYSTEM_CXXOPTS=ON  use the system's cxxopts rather than the copy in libs
     -DPAR2_DEFAULT_THREADS=N  use N threads where no count is given, not one per CPU
 
+`PAR2_REFERENCE_PROCESSOR`, `PAR2_REFERENCE_HASHER` and `PAR2_REFERENCE_MD5` are
+for [an application with implementations of its own](#leaving-out-the-built-in-implementations).
+
 To cross-compile, name one of the toolchain files in *cmake/toolchains*:
 
     cmake -B build-windows -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/x86_64-w64-mingw32.cmake
@@ -439,6 +442,27 @@ Then run the integration tests:
 They expect data files to be on disk, so leave `storage` empty. The unit tests
 use the built-in implementations whatever is supplied. *tests/embed* is a
 complete example.
+
+### Leaving out the built-in implementations
+
+An application which supplies its own can build the library without the ones it
+replaces:
+
+    -DPAR2_REFERENCE_PROCESSOR=OFF  leave out the processor, and the matrix and tables it uses
+    -DPAR2_REFERENCE_HASHER=OFF     leave out the block hasher
+    -DPAR2_REFERENCE_MD5=OFF        leave out the MD5, which the block hasher needs too
+
+Nearly all of the size saved is the processor's. Without it the library cannot
+give a `Processor` its factors, so the application's has to work them out itself,
+by taking what `OfferRecoveryExponents` and `OfferErasures` offer.
+
+A call which needs an implementation that was neither supplied nor built in
+fails with `ecBackendMissing`. Everything needs the hasher and the MD5 stream, and
+making recovery blocks or rebuilding from them needs the processor.
+
+The `par2` tool and the integration tests can still be built with the
+implementations [`PAR2_BACKENDS` supplies](#testing-your-own-implementations), and
+otherwise have to be turned off. The unit tests are left out.
 
 ## Reed-Solomon Coding
 
