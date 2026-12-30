@@ -43,6 +43,13 @@ option(PAR2_INSTALL "Generate the install rules" ${PAR2_IS_TOP_LEVEL})
 option(PAR2_KEEP_ASSERTS "Keep assert checks in optimised builds" OFF)
 option(PAR2_SYSTEM_CXXOPTS "Build against the system's cxxopts rather than the copy in libs" OFF)
 set(PAR2_DEFAULT_THREADS 0 CACHE STRING "Threads to use where no count is given, 0 for one per CPU")
+if(NOT DEFINED PAR2_BACKENDS)
+  set(PAR2_BACKENDS "" CACHE STRING "Target which supplies the backends of the par2 tool, empty for the ones built in")
+endif()
+
+if(PAR2_BACKENDS AND NOT TARGET ${PAR2_BACKENDS})
+  message(FATAL_ERROR "PAR2_BACKENDS must name a target defined before par2cmdline is added, not '${PAR2_BACKENDS}'")
+endif()
 
 if(NOT PAR2_DEFAULT_THREADS MATCHES "^[0-9]+$")
   message(FATAL_ERROR "PAR2_DEFAULT_THREADS must be a whole number, not '${PAR2_DEFAULT_THREADS}'")
@@ -275,6 +282,11 @@ if(PAR2_BUILD_TOOL)
   endif()
 
   target_link_libraries(par2 PRIVATE par2cli)
+
+  if(PAR2_BACKENDS)
+    target_compile_definitions(par2 PRIVATE PAR2_SUPPLIED_BACKENDS)
+    target_link_libraries(par2 PRIVATE ${PAR2_BACKENDS})
+  endif()
 endif()
 
 if(PAR2_BUILD_TESTS)

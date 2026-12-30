@@ -40,6 +40,20 @@
 #endif
 #endif
 
+#ifdef PAR2_SUPPLIED_BACKENDS
+
+// Defined by the target PAR2_BACKENDS names
+par2::Backends SuppliedBackends(void);
+
+#else
+
+static par2::Backends SuppliedBackends(void)
+{
+  return par2::Backends();
+}
+
+#endif
+
 #ifdef _WIN32
 
 // The first Ctrl+C or Ctrl+Break cancels the work, and the next ends the
@@ -109,8 +123,8 @@ int main(int argc, char* argv[])
   std::ios::sync_with_stdio(false);
 
 #ifdef _WIN32
-  return par2::run(argc, wargv, std::cout, std::cerr);
+  return par2::run(argc, wargv, std::cout, std::cerr, SuppliedBackends());
 #else
-  return par2::run(argc, argv, std::cout, std::cerr);
+  return par2::run(argc, argv, std::cout, std::cerr, SuppliedBackends());
 #endif
 }
