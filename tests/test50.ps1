@@ -80,9 +80,18 @@ try {
 
     $recorded = [System.IO.File]::ReadAllText((Join-Path $TESTDATA "$testname.expected")) -replace "`r`n", "`n"
 
-    if ($actual.ToString() -ne $recorded) {
+    $printed = $actual.ToString()
+
+    # A processor supplied to the tool may solve its own matrix, which is not reported
+    if ($env:SUPPLIED_BACKENDS) {
+        $matrix = '(?m)^(Computing Reed Solomon matrix\.|(Constructing|Solving): done\.)\n'
+        $recorded = $recorded -replace $matrix, ''
+        $printed = $printed -replace $matrix, ''
+    }
+
+    if ($printed -ne $recorded) {
         Compare-Object -ReferenceObject ($recorded -split "`n") `
-                       -DifferenceObject ($actual.ToString() -split "`n") |
+                       -DifferenceObject ($printed -split "`n") |
             ForEach-Object { Write-Host "$($_.SideIndicator) $($_.InputObject)" }
         Exit-TestWithError "The tool printed something other than what was recorded"
     }

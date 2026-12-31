@@ -39,6 +39,12 @@ jobs:
         cmake --build "$RUNNER_TEMP/dist"
         ctest --test-dir "$RUNNER_TEMP/dist" --output-on-failure
 
+    - name: Test the tool with supplied backends
+      run: |
+        cmake -S tests/embed -B out/embed -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAR2_KEEP_ASSERTS=ON
+        cmake --build out/embed --target par2
+        ctest --test-dir out/embed --output-on-failure -R "^(test[0-9]|supplied)"
+
   build-check-linux-threads:
     name: build-check-linux (${{ matrix.threads }} thread default)
 

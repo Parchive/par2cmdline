@@ -19,3 +19,9 @@ jobs:
 
     - name: Run Tests
       run: ctest --test-dir build-cmake -C Release --output-on-failure
+
+    - name: Test the tool with supplied backends
+      run: |
+        cmake -S tests/embed -B out/embed -A x64 -DPAR2_KEEP_ASSERTS=ON
+        cmake --build out/embed --config Release --target par2 -j
+        ctest --test-dir out/embed -C Release --output-on-failure -R "^(test[0-9]|supplied)"

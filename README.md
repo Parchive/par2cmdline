@@ -406,6 +406,40 @@ built in, link `par2::cli` and call `par2::run`:
 `par2::cancel` stops a run from another thread, which then returns
 `eCancelled`. The tool calls it on Ctrl+C.
 
+### Testing your own implementations
+
+The `par2` tool can be built with them, and the integration tests then run on
+that tool. Before adding par2cmdline to a CMake project, define a target which
+supplies them and name it in `PAR2_BACKENDS`:
+
+    add_library(my_backends STATIC my_backends.cpp)
+    target_link_libraries(my_backends PUBLIC par2::par2)
+
+    set(PAR2_BUILD_TOOL ON)
+    set(PAR2_BUILD_TESTS ON)
+    set(PAR2_BACKENDS my_backends)
+    add_subdirectory(par2cmdline)
+
+The target defines the function which the tool gets them from:
+
+    #include <par2/backends.h>
+
+    par2::Backends SuppliedBackends(void)
+    {
+      par2::Backends backends;
+      backends.processor = ...;
+
+      return backends;
+    }
+
+Then run the integration tests:
+
+    ctest --test-dir build/par2cmdline -R "^test[0-9]"
+
+They expect data files to be on disk, so leave `storage` empty. The unit tests
+use the built-in implementations whatever is supplied. *tests/embed* is a
+complete example.
+
 ## Reed-Solomon Coding
 
 PAR2 uses Reed-Solomon Coding to perform its calculations. For details of this coding technique try the following link:

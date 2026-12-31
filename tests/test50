@@ -77,7 +77,19 @@ done
 
 record v -T1 test.par2
 
-if ! diff -u "$TESTDATA/$testname.expected" actual
+cp "$TESTDATA/$testname.expected" expected
+
+# A processor supplied to the tool may solve its own matrix, which is not reported
+if [ -n "$SUPPLIED_BACKENDS" ]
+then
+    for output in expected actual
+    do
+        grep -Ev '^(Computing Reed Solomon matrix\.|(Constructing|Solving): done\.)$' $output > kept
+        mv kept $output
+    done
+fi
+
+if ! diff -u expected actual
 then
     echo "ERROR: The tool printed something other than what was recorded" >&2
     cat stderr.log >&2

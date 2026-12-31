@@ -144,6 +144,9 @@ foreach(script ${PAR2_INTEGRATION_TESTS})
   set_tests_properties(${name} PROPERTIES
     SKIP_RETURN_CODE ${PAR2_SKIP_RETURN_CODE}
     RUN_SERIAL TRUE)
+  if(PAR2_BACKENDS)
+    set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT "SUPPLIED_BACKENDS=1")
+  endif()
 endforeach()
 
 if(NOT MSVC)
