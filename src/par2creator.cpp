@@ -19,6 +19,7 @@
 //  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 #include "libpar2internal.h"
+#include "factoredprocessor.h"
 
 namespace par2
 {
@@ -63,9 +64,7 @@ Par2SetCreator::Par2SetCreator(Backends backends)
 , recoverypackets()
 , criticalpackets()
 , criticalpacketentries()
-, rs()
 
-, matrixcomputed(false)
 , deferhashcomputation(false)
 {
 }
@@ -157,7 +156,7 @@ try
 }
 catch (...)
 {
-  // Destroyed before the buffers, factors and matrix it reads
+  // Destroyed before the buffers it reads
   processor.reset();
 
   DeleteIncompleteRecoveryFiles();
@@ -341,7 +340,7 @@ Result Par2SetCreator::ComputeRecoveryData(void)
     // Work out how much data to process this time.
     size_t blocklength = (size_t)std::min((u64)chunksize, blocksize-blockoffset);
 
-    // Read source data, process it through the RS matrix and write it to disk.
+    // Read source data, process it and write the recovery data to disk.
     if (!ProcessData(blockoffset, blocklength, progress))
     {
       if (IsCancelled())
@@ -1008,73 +1007,21 @@ bool Par2SetCreator::AllocateBuffers(void)
   config.numthreads = totalthreads;
   config.memorylimit = memorylimit;
 
-  processor = backends.processor
-    ? backends.processor(config)
-    : std::unique_ptr<Processor>(new ReferenceProcessor(rs, totalthreads));
+  processor.reset(new FactoredProcessor(observer, verbosity, errorlog));
 
-  if (!processor)
-  {
-    errorlog.Record(ecProcessorFailed, "The processor the application supplied built nothing");
-    return false;
-  }
-
-  if (!processor->Init(chunksize, recoveryblockcount))
-  {
-    errorlog.Record(ecOutOfMemory, "The processor could not allocate its buffers");
-    return false;
-  }
-
-  return true;
+  return processor->Build(backends.processor, config, chunksize, recoveryblockcount);
 }
 
-// Compute the Reed Solomon matrix, unless it has been already
-bool Par2SetCreator::ComputeRSMatrix(void)
-{
-  if (matrixcomputed)
-    return true;
-
-  // Set the number of input blocks
-  if (!rs.SetInput(sourceblockcount))
-    return false;
-
-  // Set the number of output blocks to be created
-  if (!rs.SetOutput(false,
-                    (u16)firstrecoveryblock,
-                    (u16)firstrecoveryblock + (u16)(recoveryblockcount-1)))
-    return false;
-
-  // Compute the RS matrix
-  if (!rs.Compute(observer, verbosity))
-    return false;
-
-  matrixcomputed = true;
-  return true;
-}
-
-// Read source data, process it through the RS matrix and write it to disk.
+// Read source data, process it and write the recovery data to disk.
 bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress)
 {
-  processor->SetChunkLength(blocklength);
-  processor->ResetOutput();
-
-  // Offer the exponents, so that an implementation able to work out its own
-  // coefficients is not made to read a column out of the matrix.
   std::vector<u16> exponents(recoveryblockcount);
   for (u32 recoveryblock=0; recoveryblock<recoveryblockcount; recoveryblock++)
     exponents[recoveryblock] = (u16)(firstrecoveryblock + recoveryblock);
 
-  const bool ownfactors = processor->OfferRecoveryExponents((u32)sourceblocks.size(), exponents.data(), recoveryblockcount);
-
-  if (!ownfactors && !ComputeRSMatrix())
-  {
-    errorlog.RecordIfNone(ecProcessorFailed, "Could not compute the Reed Solomon matrix");
+  processor->StartChunk(blocklength);
+  if (!processor->SetRecoveryExponents(sourceblockcount, exponents))
     return false;
-  }
-
-  // The matrix column for one input block, unused when the processor has its
-  // own. There is one for each transfer buffer, so that a column lasts as long
-  // as the block it belongs to.
-  factors.resize(ownfactors ? 0 : (size_t)recoveryblockcount * NUM_TRANSFER_BUFFERS);
 
   // Every buffer starts free
   std::future<void> bufferfree[NUM_TRANSFER_BUFFERS];
@@ -1109,28 +1056,20 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
       sourceblockcount >= 4 && blocklength >= min_hash_block)
     hashes = std::make_unique<TaskPool>(1);
 
-  std::vector<DataBlock>::iterator sourceblock;
-  u32 inputblock;
-
   DiskFile *lastopenfile = NULL;
   bool failed = false;
 
   // For each input block
-  for ((sourceblock=sourceblocks.begin()),(inputblock=0);
+  for (std::vector<DataBlock>::iterator sourceblock = sourceblocks.begin();
        sourceblock != sourceblocks.end();
-       ++sourceblock, ++inputblock)
+       ++sourceblock)
   {
     if (IsCancelled())
       break;
 
-    // The built-in processor is given no more than the block's data, in whole
-    // words of the multiply, and an application's the whole chunk.
+    // The rest of the block is zeroes
     const u64 dataleft = sourceblock->GetLength() > blockoffset ? sourceblock->GetLength() - blockoffset : 0;
-    const size_t processlength = backends.processor
-      ? blocklength
-      : (size_t)std::min<u64>(blocklength, (dataleft + 3) & ~(u64)3);
-
-    if (processlength == 0)
+    if (processor->SkipInput(dataleft))
     {
       progress.Add(blocklength);
       continue;
@@ -1188,17 +1127,8 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
       }
     }
 
-    // Look up the matrix column and process the data against every output block
-    u16 *column = ownfactors ? NULL : &factors[(size_t)bufferindex * recoveryblockcount];
-
-    if (!ownfactors)
-    {
-      for (u32 outputblock=0; outputblock<recoveryblockcount; outputblock++)
-        column[outputblock] = rs.GetFactor(inputblock, outputblock);
-    }
-
-    processor->WaitForAdd();
-    bufferfree[bufferindex] = processor->AddInput(inputbuffer, processlength, inputblock, column);
+    // Process the data against every output block
+    bufferfree[bufferindex] = processor->AddInput(inputbuffer, dataleft);
     bufferindex = (bufferindex + 1) % NUM_TRANSFER_BUFFERS;
 
     progress.Add(blocklength);
@@ -1236,15 +1166,11 @@ bool Par2SetCreator::ProcessData(u64 blockoffset, size_t blocklength, ProgressMe
       return false;
 
     // Take the accumulated output block from the processor
-    const void *outbuf = processor->PeekOutput(outputblock);
+    const void *outbuf = processor->GetOutput(outputblock, outputbuffer);
     if (outbuf == NULL)
     {
-      if (!processor->GetOutput(outputblock, outputbuffer))
-      {
-        errorlog.Record(ecProcessorFailed, "The processor could not return the recovery data");
-        return false;
-      }
-      outbuf = outputbuffer;
+      errorlog.Record(ecProcessorFailed, "The processor could not return the recovery data");
+      return false;
     }
 
     // Write the data to the recovery packet

@@ -141,9 +141,11 @@ int test2() {
   // against every present block is 1, since every row of exponent 0 is ones
   for (u32 input = 0; input < 4; input++)
   {
-    if (one.matrix->GetFactor(input, 0) != 1)
+    u16 factor = 0;
+    one.matrix->GetFactors(input, 1, &factor);
+    if (factor != 1)
     {
-      std::cerr << "test2: coefficient " << input << " is " << one.matrix->GetFactor(input, 0) << std::endl;
+      std::cerr << "test2: coefficient " << input << " is " << factor << std::endl;
       return 1;
     }
   }

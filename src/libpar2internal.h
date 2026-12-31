@@ -308,11 +308,10 @@ typedef enum
 #include "galois.h"
 #include "crc.h"
 #include "md5.h"
-#include "reference_md5stream.h"
+#include "referencebackends.h"
 #include "par2fileformat.h"
 #include "reedsolomon.h"
 #include "damageplan.h"
-#include "reference_processor.h"
 
 #include "diskfile.h"
 #include "filenamematcher.h"
@@ -331,7 +330,6 @@ typedef enum
 #include "par2repairersourcefile.h"
 
 #include "filechecksummer.h"
-#include "reference_hasher.h"
 #include "verificationhashtable.h"
 
 #include "par2creator.h"

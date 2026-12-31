@@ -27,6 +27,9 @@
 
 
 #include "libpar2internal.h"
+#include "reference_hasher.h"
+#include "reference_md5stream.h"
+#include "reference_processor.h"
 
 using namespace par2;
 

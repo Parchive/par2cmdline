@@ -27,7 +27,10 @@
 #include <thread>
 
 #include "libpar2internal.h"
+#include "reference_processor.h"
 #include "regionrebuild.h"
+
+#include "failingnew.h"
 
 using namespace par2;
 
@@ -250,13 +253,55 @@ private:
   std::promise<void>  processed;
 };
 
-// Counts the progress reported on solving a matrix
+// A processor which takes the erasures it is offered with the recovery blocks it
+// was told to choose, and multiplies nothing
+class ChoosingProcessor : public Processor
+{
+public:
+  explicit ChoosingProcessor(const std::vector<u16> &chosen) : chosen(chosen) {}
+
+  bool Init(size_t, u32) override {return true;}
+  void SetChunkLength(size_t length) override {chunklength = length;}
+  void ResetOutput(void) override {}
+  bool OfferErasures(const std::vector<bool> &, std::vector<u16> &exponents) override {exponents = chosen; return true;}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *, size_t, u32, const u16 *) override
+  {
+    std::promise<void> processed;
+    processed.set_value();
+    return processed.get_future();
+  }
+  void EndInput(void) override {}
+  bool GetOutput(u32, void *out) override {memset(out, 0, chunklength); return true;}
+
+private:
+  const std::vector<u16> chosen;
+  size_t                 chunklength = 0;
+};
+
+// Do work, and return how many multiply tables were built meanwhile
+template<typename Work>
+static u32 TablesBuilt(const Work &work)
+{
+  countedsize = sizeof(GaloisLongMultiplyTable<Galois16>);
+  countedallocations = 0;
+  work();
+  countedsize = 0;
+  return countedallocations;
+}
+
+// Counts the progress reported on solving a matrix, and the matrices solved
 class SolvingObserver : public Par2Observer
 {
 public:
-  void OnProgress(Phase phase, u32) override {reports += phase == phConstructing || phase == phSolving ? 1 : 0;}
+  void OnProgress(Phase phase, u32 thousandths) override
+  {
+    reports += phase == phConstructing || phase == phSolving ? 1 : 0;
+    matrices += phase == phConstructing && thousandths == 1000 ? 1 : 0;
+  }
 
   u32 reports = 0;
+  u32 matrices = 0;
 };
 
 // A file of four blocks, the last of them short, and two recovery blocks for it
@@ -909,6 +954,147 @@ int test11() {
 }
 
 
+// Regions which erase the same blocks share one matrix, whether or not a
+// processor between them solves its own, and the reference processors of every
+// region share one multiply table
+int test12() {
+  // The regions erase block 0, block 1, and block 0 again
+  const std::vector<Par2ByteRange> ranges = {{100, 100}, {500, 100}, {1 * BLOCKSIZE + 300, 100}};
+
+  struct Case
+  {
+    const char        *name;
+    std::vector<bool>  solves;    // By region, or empty for the reference processor
+    u32                matrices;
+    u32                offered;   // How many of those which solve their own were offered them
+  };
+  const Case cases[] = {
+    {"the reference processor", {}, 2, 0},
+    {"processors of which only the first does not", {false, true, true}, 1, 2},
+  };
+
+  for (const Case &test : cases)
+  {
+    BlockSet set("regionrebuild_test12");
+    RegionRebuildOutcome outcome;
+    SolvingObserver solving;
+    u32 offered = 0;
+    size_t region = 0;
+
+    set.observer = &solving;
+    set.processor = nullptr;
+    if (!test.solves.empty())
+    {
+      set.processor = [&](const ProcessorConfig &config)
+      {
+        return test.solves[region++] ? std::unique_ptr<Processor>(new SolvingProcessor(config.numthreads, offered))
+                                     : std::unique_ptr<Processor>(new HookedProcessor(config.numthreads, set.hooks));
+      };
+    }
+
+    set.Damage(ranges);
+    Result result = eLogicError;
+    const u32 tables = TablesBuilt([&] {
+      if (set.InPlace({0, 1}))
+        result = set.Rebuild(outcome, ranges);
+    });
+
+    if (result != eSuccess || BlockSet::Contents(set.data) != set.original)
+    {
+      std::cerr << "test12: the file could not be rebuilt by " << test.name << std::endl;
+      return 1;
+    }
+
+    if (solving.matrices != test.matrices || offered != test.offered || (test.solves.empty() && tables != 1))
+    {
+      std::cerr << "test12: " << test.name << " solved " << solving.matrices << " matrices, was offered "
+                << offered << " erasures and built " << tables << " multiply tables" << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+
+// The recovery blocks a processor chooses must be as many as the blocks missing
+// and among those loaded, which is found before anything is written, and one
+// which chooses well needs neither a matrix nor a multiply table
+int test13() {
+  struct Case
+  {
+    std::vector<u16> chosen;
+    const char      *message;   // The error, or null for none
+  };
+  const Case cases[] = {
+    {{1}, 0},
+    {{0, 1}, "The Reed Solomon matrix did not use one recovery block for each missing block"},
+    {{RECOVERYCOUNT}, "The Reed Solomon matrix used a recovery block which was not loaded"},
+  };
+
+  for (const Case &test : cases)
+  {
+    BlockSet set("regionrebuild_test13");
+    RegionRebuildOutcome outcome;
+    SolvingObserver solving;
+
+    set.observer = &solving;
+    set.processor = [&test](const ProcessorConfig &)
+    {
+      return std::unique_ptr<Processor>(new ChoosingProcessor(test.chosen));
+    };
+
+    Result result = eMemoryError;
+    const u32 tables = TablesBuilt([&] {
+      if (set.IntoNewFile({1}))
+        result = set.Rebuild(outcome);
+    });
+
+    Par2Error error;
+    set.errorlog.First(&error);
+    if (result != (test.message ? eLogicError : eSuccess) || error.code != (test.message ? ecInternalError : ecNone)
+        || (test.message && error.message != test.message) || outcome.writing != !test.message)
+    {
+      std::cerr << "test13: a processor which chose " << test.chosen.size() << " recovery blocks returned "
+                << result << ": " << error.message << std::endl;
+      return 1;
+    }
+
+    if (solving.matrices != 0 || tables != 0)
+    {
+      std::cerr << "test13: " << solving.matrices << " matrices and " << tables
+                << " multiply tables were built for a processor which needs neither" << std::endl;
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+
+// Recovery blocks which cannot rebuild the blocks missing, though there are
+// enough of them, make a repair that is not possible, with nothing written
+int test14() {
+  BlockSet set("regionrebuild_test14");
+  RegionRebuildOutcome outcome;
+
+  // The logs of the constants of blocks 0 and 2 are 3 apart, and 3 * 21845 is
+  // the order of the field
+  set.recoveryblocks.erase(1);
+  set.recoveryblocks[21845] = &set.recoverydata[1];
+
+  const Result result = set.IntoNewFile({0, 2}) ? set.Rebuild(outcome) : eLogicError;
+  if (result != eRepairNotPossible || set.Error() != ecRecoveryUnsolvable || outcome.writing)
+  {
+    std::cerr << "test14: a set which cannot be solved returned " << result << " with error " << set.Error()
+              << (outcome.writing ? ", having started to write" : "") << std::endl;
+    return 1;
+  }
+
+  return 0;
+}
+
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -952,6 +1138,18 @@ int main() {
   }
   if (test11()) {
     std::cerr << "FAILED: test11" << std::endl;
+    return 1;
+  }
+  if (test12()) {
+    std::cerr << "FAILED: test12" << std::endl;
+    return 1;
+  }
+  if (test13()) {
+    std::cerr << "FAILED: test13" << std::endl;
+    return 1;
+  }
+  if (test14()) {
+    std::cerr << "FAILED: test14" << std::endl;
     return 1;
   }
 

@@ -29,6 +29,7 @@ namespace par2
 class MainPacket;
 class CreatorPacket;
 class CriticalPacket;
+class FactoredProcessor;
 
 
 class Par2SetCreator
@@ -127,10 +128,7 @@ protected:
   // Allocate memory buffers for reading and writing data to disk.
   bool AllocateBuffers(void);
 
-  // Compute the Reed Solomon matrix, unless it has been already
-  bool ComputeRSMatrix(void);
-
-  // Read source data, process it through the RS matrix and write it to disk.
+  // Read source data, process it and write the recovery data to disk.
   bool ProcessData(u64 blockoffset, size_t blocklength, ProgressMeter<u64> &progress);
 
   // Finish computation of the recovery packets and write the headers to disk.
@@ -182,8 +180,7 @@ protected:
 
   void *transferbuffer; // chunksize * NUM_TRANSFER_BUFFERS
   void *outputbuffer; // chunksize
-  std::vector<u16> factors; // A column of the RS matrix for each transfer buffer
-  std::unique_ptr<Processor> processor; // Multiplies the input blocks by the RS matrix
+  std::unique_ptr<FactoredProcessor> processor; // Computes the recovery data from the input blocks
 
   u32 sourcefilecount;   // Number of source files for which recovery data will be computed.
   u32 sourceblockcount;  // Total number of data blocks that the source files will be
@@ -218,10 +215,6 @@ protected:
   std::list<CriticalPacket*>      criticalpackets;  // A list of all of the critical packets.
   std::list<CriticalPacketEntry>  criticalpacketentries; // A list of which critical packet will
                                                     // be written to which recovery file.
-
-  ReedSolomon<Galois16> rs;   // The Reed Solomon matrix.
-  bool matrixcomputed;        // Whether it has been computed, which only a processor
-                              // given the factors needs.
 
   bool deferhashcomputation; // If we have enough memory to compute all recovery data
                              // in one pass, then we can defer the computation of

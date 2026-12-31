@@ -21,6 +21,8 @@
 #ifndef __MD5_H__
 #define __MD5_H__
 
+#include <par2/md5stream.h>
+
 namespace par2
 {
 
@@ -142,6 +144,37 @@ inline bool MD5Hash::operator<=(const MD5Hash &other) const
 #pragma pack(pop)
 #endif
 #undef PACKED
+
+// Add length zero bytes to the stream
+inline void UpdateZeros(MD5Stream &stream, size_t length)
+{
+  static const u8 zeros[4096] = {0};
+
+  while (length > 0)
+  {
+    const size_t part = std::min(length, sizeof(zeros));
+    stream.Update(zeros, part);
+    length -= part;
+  }
+}
+
+// End the stream and return its MD5
+inline MD5Hash FinalMD5(MD5Stream &stream)
+{
+  MD5Hash hash;
+  stream.Final(hash.hash);
+
+  return hash;
+}
+
+// Reset the stream and return the MD5 of length bytes at data
+inline MD5Hash MD5Of(MD5Stream &stream, const void *data, size_t length)
+{
+  stream.Reset();
+  stream.Update(data, length);
+
+  return FinalMD5(stream);
+}
 
 } // namespace par2
 

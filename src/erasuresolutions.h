@@ -27,8 +27,8 @@
 #include <par2/processor.h>
 
 #include "errorlog.h"
-#include "galois.h"
-#include "reedsolomon.h"
+#include "factormatrix.h"
+#include "referencebackends.h"
 
 namespace par2
 {
@@ -38,14 +38,15 @@ struct ErasureSolution
 {
   // The recovery blocks read, one for each missing source block, in the order
   // they are submitted after the source blocks which were found
-  std::vector<u16>             exponents;
+  std::vector<u16>    exponents;
 
   // The solved matrix, which the ErasureSolutions keeps, or null when the
   // processor works the coefficients out for itself
-  const ReedSolomon<Galois16> *matrix = 0;
+  const FactorMatrix *matrix = 0;
 };
 
-// Solves the erased sets of a repair, each matrix at most once
+// What the processors of a region rebuild share: the matrix for each erased set,
+// solved at most once, and the table the reference processors multiply with
 class ErasureSolutions
 {
 public:
@@ -60,16 +61,12 @@ public:
                ErrorLog                &errorlog,
                ErasureSolution         &solution);
 
-private:
-  // The matrix which rebuilds the source blocks present marks missing
-  Result Matrix(const std::vector<bool>      &present,
-                const std::vector<u16>       &available,
-                Par2Observer                 *observer,
-                Verbosity                     verbosity,
-                ErrorLog                     &errorlog,
-                const ReedSolomon<Galois16> *&matrix);
+  // What the reference processors multiply with, or null until there is one
+  std::shared_ptr<ReferenceMultiplier> &Multiplier(void) {return multiplier;}
 
-  std::map<std::vector<bool>, std::unique_ptr<ReedSolomon<Galois16> > > matrices;
+private:
+  std::map<std::vector<bool>, std::unique_ptr<FactorMatrix> > matrices;
+  std::shared_ptr<ReferenceMultiplier>                        multiplier;
 };
 
 } // namespace par2

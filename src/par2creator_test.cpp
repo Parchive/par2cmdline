@@ -23,6 +23,10 @@
 #include <iterator>
 
 #include "libpar2internal.h"
+#include "reference_hasher.h"
+#include "reference_processor.h"
+
+#include "failingnew.h"
 
 using namespace par2;
 
@@ -143,6 +147,7 @@ int test1() {
     {"a processor which declines", {false}, {phHashing, phConstructing, phProcessing}},
     {"a processor which takes the offer", {true}, {phHashing, phProcessing}},
     {"a processor which declines after the first chunk", {true, false}, {phHashing, phProcessing, phConstructing}},
+    {"a processor which declines only the first chunk", {false, true}, {phHashing, phConstructing, phProcessing}},
   };
 
   int failed = 0;
@@ -350,6 +355,151 @@ int test3() {
   return failed;
 }
 
+// Multiplies nothing, and takes or declines every offer
+class IdleProcessor : public Processor
+{
+public:
+  explicit IdleProcessor(bool _takes) : takes(_takes) {}
+
+  bool Init(size_t, u32) override {return true;}
+  void SetChunkLength(size_t length) override {chunklength = length;}
+  void ResetOutput(void) override {}
+  bool OfferRecoveryExponents(u32, const u16 *, u32) override {return takes;}
+  void WaitForAdd(void) override {}
+  std::future<void> AddInput(const void *, size_t, u32, const u16 *) override
+  {
+    std::promise<void> processed;
+    processed.set_value();
+    return processed.get_future();
+  }
+  void EndInput(void) override {}
+  bool GetOutput(u32, void *out) override {memset(out, 0, chunklength); return true;}
+
+private:
+  const bool takes;
+  size_t     chunklength = 0;
+};
+
+// The matrix is solved once however many chunks need it, and only the built in
+// processor needs the multiply table
+int test4() {
+  const std::string datafile = "par2creator_test4.data";
+  const u64 blocksize = 262144;
+  const u32 recoveryblocks = 9;
+  WriteTestFile(datafile, 5 * blocksize);
+
+  class SolveCounter : public Par2Observer
+  {
+  public:
+    void OnProgress(Phase phase, u32 thousandths) override
+    {
+      if (phase == phConstructing && thousandths == 1000)
+        ++solved;
+    }
+    std::atomic<u32> solved{0};
+  };
+
+  struct Case {
+    const char *name;
+    bool        supplied;
+    bool        takes;
+    u32         matrices;
+    u32         tables;
+  };
+  const Case cases[] = {
+    {"the built in processor", false, false, 1, 1},
+    {"a processor which declines", true, false, 1, 0},
+    {"a processor which takes every offer", true, true, 0, 0},
+  };
+
+  int failed = 0;
+  countedsize = sizeof(GaloisLongMultiplyTable<Galois16>);
+
+  for (const Case &testcase : cases) {
+    Backends backends;
+    if (testcase.supplied) {
+      backends.processor = [&](const ProcessorConfig &) {
+        return std::unique_ptr<Processor>(new IdleProcessor(testcase.takes));
+      };
+    }
+
+    countedallocations = 0;
+    SolveCounter counter;
+    Par2Creator creator("", backends);
+    creator.SetObserver(&counter);
+    creator.SetSourceFiles({datafile});
+    creator.SetBlockSize(blocksize);
+    creator.SetRecoveryBlockCount(recoveryblocks);
+    creator.SetRecoveryFileScheme(scUniform, 1);
+    creator.SetMemoryLimit(smallestlimit);
+
+    const Result result = creator.Create("par2creator_test4");
+    const u32 tables = countedallocations;
+    TakeSet("par2creator_test4", recoveryblocks);
+
+    if (result != eSuccess || counter.solved != testcase.matrices || tables != testcase.tables) {
+      std::cerr << "creating with " << testcase.name << " returned " << result << ", having solved "
+                << counter.solved << " matrices and built " << tables << " multiply tables" << std::endl;
+      failed = 1;
+    }
+  }
+
+  countedsize = 0;
+  remove(datafile.c_str());
+
+  return failed;
+}
+
+// What a create says of a processor which cannot allocate, or cannot return its
+// output
+int test5() {
+  const std::string datafile = "par2creator_test5.data";
+  WriteTestFile(datafile, 10000);
+
+  class FailingProcessor : public IdleProcessor
+  {
+  public:
+    explicit FailingProcessor(bool _allocates) : IdleProcessor(true), allocates(_allocates) {}
+    bool Init(size_t, u32) override {return allocates;}
+    bool GetOutput(u32, void *) override {return false;}
+
+  private:
+    const bool allocates;
+  };
+
+  int failed = 0;
+
+  for (bool allocates : {false, true}) {
+    Backends backends;
+    backends.processor = [&](const ProcessorConfig &) {
+      return std::unique_ptr<Processor>(new FailingProcessor(allocates));
+    };
+
+    Par2Creator creator("", backends);
+    creator.SetSourceFiles({datafile});
+    creator.SetBlockSize(4096);
+    creator.SetRecoveryBlockCount(2);
+    creator.SetRecoveryFileScheme(scUniform, 1);
+
+    const Result result = creator.Create("par2creator_test5");
+    TakeSet("par2creator_test5", 2);
+
+    Par2Error error;
+    if (result != (allocates ? eFileIOError : eMemoryError) || !creator.GetLastError(&error)
+        || error.code != (allocates ? ecProcessorFailed : ecOutOfMemory)
+        || error.message != (allocates ? "The processor could not return the recovery data"
+                                       : "The processor could not allocate its buffers")) {
+      std::cerr << "creating with a processor which cannot " << (allocates ? "return its output" : "allocate")
+                << " returned " << result << ": " << error.message << std::endl;
+      failed = 1;
+    }
+  }
+
+  remove(datafile.c_str());
+
+  return failed;
+}
+
 int main() {
   if (test1()) {
     std::cerr << "FAILED: test1" << std::endl;
@@ -363,6 +513,16 @@ int main() {
 
   if (test3()) {
     std::cerr << "FAILED: test3" << std::endl;
+    return 1;
+  }
+
+  if (test4()) {
+    std::cerr << "FAILED: test4" << std::endl;
+    return 1;
+  }
+
+  if (test5()) {
+    std::cerr << "FAILED: test5" << std::endl;
     return 1;
   }
 
