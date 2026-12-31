@@ -2987,8 +2987,8 @@ int test33() {
   return failed;
 }
 
-// A file with no block hashes is rebuilt when it is damaged, and its blocks are
-// used to rebuild another when it is not
+// A file with no block hashes is rebuilt when it is damaged, as a new copy or in
+// place, and its blocks are used to rebuild another when it is not
 int test34() {
   const std::string name = "libpar2_test34";
   const std::vector<std::string> files = {name + ".hashed", name + ".unhashed"};
@@ -2996,7 +2996,9 @@ int test34() {
   const std::vector<std::string> setfiles = {name + ".par2", name + ".vol0+6.par2"};
 
   int failed = 0;
-  for (size_t damaged = 0; damaged < files.size(); ++damaged) {
+  for (size_t run = 0; run < 2 * files.size(); ++run) {
+    const size_t damaged = run % files.size();
+    const bool inplace = run >= files.size();
     WriteTestFile(files[0], data[0]);
     WriteTestFile(files[1], data[1]);
     Par2Creator creator("");
@@ -3013,13 +3015,19 @@ int test34() {
     WriteTestFile(files[damaged], wrong);
 
     Par2Verifier verifier("");
+    if (inplace) {
+      verifier.SetThreadCounts(1, 1);
+      verifier.SetInPlaceRepair(true);
+      verifier.SetDamagedRanges(files[damaged], {{17000, 1}});
+    }
     verifier.AddPar2File(setfiles[0]);
     const Result verified = verifier.Verify();
     const Result repaired = verifier.Repair();
     const std::vector<char> rebuilt = ReadFile(files[damaged]);
     if (verified != eRepairPossible || repaired != eSuccess
-        || std::string(rebuilt.begin(), rebuilt.end()) != data[damaged]) {
-      std::cerr << "repairing " << files[damaged] << " returned " << verified << " and " << repaired << std::endl;
+        || std::string(rebuilt.begin(), rebuilt.end()) != data[damaged]
+        || ReadFile(files[damaged] + ".1").empty() != inplace) {
+      std::cerr << "repairing " << files[damaged] << (inplace ? " in place" : "") << " returned " << verified << " and " << repaired << std::endl;
       failed = 1;
     }
 

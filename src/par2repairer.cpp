@@ -3577,12 +3577,14 @@ TaskPool* Par2Repairer::CheckingPool(void)
 }
 
 // Whether a file repaired in place is verified by reading back only the blocks
-// the repair wrote, which is when no blocks were vouched for and those blocks
-// are no more work for one thread than the whole file is for all of them
+// the repair wrote, which is when the set has hashes for its blocks, none were
+// vouched for, and those written are no more work for one thread than the whole
+// file is for all of them
 bool Par2Repairer::VerifiesInPlace(const Par2RepairerSourceFile *sourcefile) const
 {
   DiskFile *targetfile = sourcefile->GetTargetFile();
-  if (fullhash || anyvouched || 0 == targetfile || 0 == inplacefiles.count(targetfile))
+  if (fullhash || anyvouched || 0 == targetfile || 0 == inplacefiles.count(targetfile) ||
+      0 == sourcefile->GetVerificationPacket())
     return false;
 
   u32 rewritten = 0;
