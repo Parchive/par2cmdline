@@ -686,7 +686,7 @@ bool CommandLine::ReadArgs(int argc, const char * const *argv)
       serr << "Cannot specify recovery block count unless creating." << std::endl;
       return false;
     }
-    if (!ParseNumber(value("recovery-blocks"), 32768, number))
+    if (!ParseNumber(value("recovery-blocks"), MAX_RECOVERY_BLOCKS, number))
     {
       invalid("recovery-blocks", value("recovery-blocks"));
       return false;
@@ -702,7 +702,7 @@ bool CommandLine::ReadArgs(int argc, const char * const *argv)
       serr << "Cannot specify first block number unless creating." << std::endl;
       return false;
     }
-    if (!ParseNumber(value("first-recovery-block"), 32768, number))
+    if (!ParseNumber(value("first-recovery-block"), MAX_RECOVERY_BLOCKS, number))
     {
       invalid("first-recovery-block", value("first-recovery-block"));
       return false;
@@ -1354,14 +1354,14 @@ bool CommandLine::ComputeRecoveryBlockCount(std::ostream &serr,
     return false;
   }
 
-  if (*recoveryblockcount > 65536)
+  if (*recoveryblockcount > MAX_RECOVERY_BLOCKS)
   {
     serr << "Too many recovery blocks requested." << std::endl;
     return false;
   }
 
   // Check that the last recovery block number would not be too large
-  if (firstblock + *recoveryblockcount >= 65536)
+  if (firstblock + *recoveryblockcount > MAX_RECOVERY_BLOCKS)
   {
     serr << "First recovery block number is too high." << std::endl;
     return false;
