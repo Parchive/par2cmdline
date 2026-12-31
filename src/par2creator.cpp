@@ -219,7 +219,7 @@ Result Par2SetCreator::PrepareCreation(void)
   }
 
   // The exponent of the last recovery block has to fit in 16 bits
-  if ((u64)firstrecoveryblock + recoveryblockcount >= 65536)
+  if ((u64)firstrecoveryblock + recoveryblockcount > MAX_RECOVERY_BLOCKS)
   {
     errorlog.Record(ecInvalidSetting, "The recovery blocks would need exponents above 65535");
     return eInvalidCommandLineArguments;
