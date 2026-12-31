@@ -88,10 +88,10 @@ protected:
   void StoreFileId(MD5Stream &md5);
 
   // Build the hasher and start it on the file
-  bool CreateHasher(u64 blocksize, const Backends &backends);
+  bool CreateHasher(u64 blocksize, const Backends &backends, ErrorLog *errorlog);
 
   // Read the file a block at a time and hash it and its blocks with the hasher
-  bool HashWholeBlocks(u64 blocksize, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled);
+  bool HashWholeBlocks(u64 blocksize, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled, ErrorLog *errorlog);
 
   DescriptionPacket  *descriptionpacket;  // The file description packet.
   VerificationPacket *verificationpacket; // The file verification packet.

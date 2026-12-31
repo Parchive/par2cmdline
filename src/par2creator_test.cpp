@@ -306,7 +306,9 @@ int test2() {
 }
 
 // A cancel stops the hashing between two blocks of a file, and a hasher which
-// does not take the file on fails the create, with nothing left of the set
+// does not take the file on fails the create and is named as the cause, whether
+// the file is hashed first or along with the recovery data. Either leaves
+// nothing of the set.
 int test3() {
   const std::string datafile = "par2creator_test3.data";
   const u64 blocksize = 524288;
@@ -320,7 +322,8 @@ int test3() {
 
   int failed = 0;
 
-  for (bool cancels : {true, false}) {
+  for (int run = 0; run < 3; ++run) {
+    const bool cancels = run == 0;
     std::atomic<u32> submitted(0);
     Par2Creator *cancelling = 0;
     Backends backends;
@@ -335,7 +338,8 @@ int test3() {
     creator.SetBlockSize(blocksize);
     creator.SetRecoveryBlockCount(3);
     creator.SetRecoveryFileScheme(scUniform, 1);
-    creator.SetMemoryLimit(smallestlimit);
+    if (run < 2)
+      creator.SetMemoryLimit(smallestlimit);
 
     const Result result = creator.Create("par2creator_test3");
     const std::vector<std::string> set = TakeSet("par2creator_test3", 3);
@@ -344,7 +348,16 @@ int test3() {
       std::cerr << "creating with a hasher which " << (cancels ? "cancels" : "refuses the file")
                 << " returned " << result << " after " << submitted << " blocks" << std::endl;
       failed = 1;
-    } else if (!set[0].empty() || !set[1].empty()) {
+    }
+
+    Par2Error error;
+    if (!cancels && (!creator.GetLastError(&error) || error.code != ecFileReadFailed
+                     || error.message != "The hasher the application supplied could not take the file on")) {
+      std::cerr << "creating with a hasher which refuses the file said: " << error.message << std::endl;
+      failed = 1;
+    }
+
+    if (!set[0].empty() || !set[1].empty()) {
       std::cerr << "a create which stopped while hashing left some of the set" << std::endl;
       failed = 1;
     }

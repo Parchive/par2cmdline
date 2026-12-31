@@ -138,7 +138,7 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
 
     // Allocate a hasher for the block and file hashes computed
     // during the recovery data generation phase
-    if (!CreateHasher(blocksize, backends))
+    if (!CreateHasher(blocksize, backends, errorlog))
     {
       diskfile->Close();
       return false;
@@ -146,7 +146,7 @@ bool Par2CreatorSourceFile::Open(const std::string &extrafile, u64 blocksize, bo
   }
   else if (wholeblocks)
   {
-    if (!HashWholeBlocks(blocksize, progress, backends, cancelled))
+    if (!HashWholeBlocks(blocksize, progress, backends, cancelled, errorlog))
     {
       diskfile->Close();
       return false;
@@ -275,16 +275,21 @@ void Par2CreatorSourceFile::StoreFileId(MD5Stream &md5)
     unicodefilenamepacket->FileId(descriptionpacket->FileId());
 }
 
-bool Par2CreatorSourceFile::CreateHasher(u64 blocksize, const Backends &backends)
+bool Par2CreatorSourceFile::CreateHasher(u64 blocksize, const Backends &backends, ErrorLog *errorlog)
 {
   hasher = NewHasher(backends);
 
-  return hasher && hasher->Init(filesize, (size_t)blocksize, true);
+  if (hasher && hasher->Init(filesize, (size_t)blocksize, true))
+    return true;
+
+  if (errorlog)
+    errorlog->Record(ecFileReadFailed, "The hasher the application supplied could not take the file on", diskfilename);
+  return false;
 }
 
-bool Par2CreatorSourceFile::HashWholeBlocks(u64 blocksize, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled)
+bool Par2CreatorSourceFile::HashWholeBlocks(u64 blocksize, ProgressMeter<u64> &progress, const Backends &backends, const std::atomic<bool> *cancelled, ErrorLog *errorlog)
 {
-  if (!CreateHasher(blocksize, backends))
+  if (!CreateHasher(blocksize, backends, errorlog))
     return false;
 
   const std::unique_ptr<u8[]> buffer(new u8[(size_t)blocksize]);
