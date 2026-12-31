@@ -55,9 +55,10 @@ typedef enum Result
                                      // enough recovery data available to
                                      // repair them.
 
-  eRepairNotPossible           = 2,  // Data files are damaged and there is
-                                     // insufficient recovery data available
-                                     // to be able to repair them.
+  eRepairNotPossible           = 2,  // Data files are damaged and cannot be
+                                     // repaired: there is insufficient recovery
+                                     // data available, they are not recoverable
+                                     // files, or an ErrorCode says why.
 
   eInvalidCommandLineArguments = 3,  // There was something wrong with the
                                      // command line arguments, or with a
@@ -88,7 +89,8 @@ typedef enum Result
 // eRepairNotPossible and eRepairFailed - are described by GetVerifyResult, and
 // carry one only when something went wrong with a particular file on the way
 // there, such as a data file which could not be read, or when a repair has
-// enough recovery blocks but they cannot rebuild what is missing.
+// enough recovery blocks but they cannot rebuild what is missing or a file held
+// in storage cannot be repaired in place.
 typedef enum ErrorCode
 {
   ecNone = 0,                   // Nothing failed
