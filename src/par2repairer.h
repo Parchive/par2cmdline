@@ -169,7 +169,7 @@ protected:
                      const bool renameonly);
   // Rebuild whatever is missing or damaged
   Result RepairFiles(const size_t memorylimit, const std::string &basepath,
-                     bool verifyafter = true, const bool inplacerepair = false);
+                     bool verifyafter = true);
 
   // What reading one PAR2 file found, before it is added to the set
   struct PacketFile
@@ -243,6 +243,17 @@ protected:
   // Set up the tables a scan needs, once
   bool PrepareForScanning(void);
 
+  // Ask the storage which source files it holds
+  void ResolveStorage(void);
+
+  // Refuse the options a stored file cannot be scanned with, recording which
+  bool RefuseForStorage(const bool renameonly);
+
+  // Open the file at pathname, through the storage when it holds the source
+  // file. Null when it does not exist, and when it could not be opened, which
+  // is recorded.
+  DiskFile *OpenSourceFile(Par2RepairerSourceFile *sourcefile, const std::string &pathname);
+
   // Forget what a scan of this file found: the blocks it supplied and its
   // place as a target or complete file
   void DiscardScannedFile(DiskFile *diskfile);
@@ -314,8 +325,13 @@ protected:
   // bytes written to each
   void ReportWritten(const std::map<const DiskFile*, u64> &byteswritten);
 
-  // A damaged file a repair could write into, and why it cannot be repaired
-  // in place, empty where it can
+  // Whether a damaged file is to be repaired in place: one held in storage
+  // always is, and one on disk when in-place repair is on
+  bool RepairsInPlace(const Par2RepairerSourceFile *sourcefile) const
+    {return inplacerepair || sourcefile->IsStored();}
+
+  // A damaged file which is to be repaired in place, and why it cannot be,
+  // empty where it can
   struct InPlaceCandidate
   {
     Par2RepairerSourceFile *sourcefile;
@@ -323,8 +339,9 @@ protected:
   };
   std::vector<InPlaceCandidate> InPlaceCandidates(void) const;
 
-  // Open for update the damaged files which can be repaired in place
-  void OpenInPlaceTargetFiles(void);
+  // Open for update the damaged files which can be repaired in place. False,
+  // which is recorded, when a stored file cannot be.
+  bool OpenInPlaceTargetFiles(void);
 
   // Whether a file repaired in place is verified by reading back only the
   // blocks the repair wrote, and verify it that way
@@ -337,6 +354,10 @@ protected:
   // Work out which files are being repaired, create them, and allocate
   // target DataBlocks to them, and remember them for later verification.
   bool CreateTargetFiles(void);
+
+  // Create a missing file on disk. Null, which is recorded, when it could not
+  // be created.
+  DiskFile *CreateDiskFile(const std::string &filename, const u64 filesize);
 
   // Cut the blocks into regions, by the ranges of the files among inplace
   std::vector<DamageRegion> DamagedRegionsFor(const std::set<DiskFile*> &inplace) const;

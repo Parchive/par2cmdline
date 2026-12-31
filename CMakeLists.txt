@@ -145,6 +145,7 @@ set(PAR2_PUBLIC_HEADERS
   include/par2/libpar2.h
   include/par2/md5stream.h
   include/par2/processor.h
+  include/par2/storage.h
   include/par2/types.h
 )
 
@@ -181,6 +182,7 @@ add_library(libpar2 STATIC
   src/recoverypacket.cpp src/recoverypacket.h
   src/reedsolomon.cpp src/reedsolomon.h
   src/regionrebuild.cpp src/regionrebuild.h
+  src/storedfile.cpp src/storedfile.h
   src/unicodedata.h
   src/unicodefilenamepacket.cpp src/unicodefilenamepacket.h
   src/verificationhashtable.cpp src/verificationhashtable.h

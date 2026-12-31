@@ -385,6 +385,10 @@ computation, of the block hashing and of every other MD5 the library takes,
 through the `Processor`, `Hasher` and `MD5Stream` interfaces in *processor.h*,
 *hasher.h* and *md5stream.h*, by passing a `Backends` to the handle.
 
+A `Storage` in the same `Backends`, from *storage.h*, lets a verifier read and
+repair data files which are not plain files on disk, such as ones held in
+memory or inside a container.
+
 To run the command line itself with those implementations in place of the ones
 built in, link `par2::cli` and call `par2::run`:
 

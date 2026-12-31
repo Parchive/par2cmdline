@@ -56,6 +56,12 @@ public:
   // errorlog records what goes wrong for the application to read back. Files
   // whose failures the caller means to tolerate are given none.
   explicit DiskFile(ErrorLog *errorlog = 0);
+
+  // A data file a storage holds, at the path it would have on disk, with the
+  // name the set records for it. Reads and writes go to the storage, it is
+  // always open, and it cannot be renamed or deleted.
+  DiskFile(ErrorLog *errorlog, std::string filename, std::string storedname,
+           std::unique_ptr<StorageFile> storagefile);
   ~DiskFile(void);
 
   DiskFile(const DiskFile &) = delete;
@@ -84,9 +90,9 @@ public:
 
   // Check to see if the file is open
 #ifdef _WIN32
-  bool IsOpen(void) const {return hFile != INVALID_HANDLE_VALUE;}
+  bool IsOpen(void) const {return storagefile || hFile != INVALID_HANDLE_VALUE;}
 #else
-  bool IsOpen(void) const {return fd >= 0;}
+  bool IsOpen(void) const {return storagefile || fd >= 0;}
 #endif
 
   // Read some data from the file
@@ -108,6 +114,9 @@ public:
 
   // Does the file exist
   bool Exists(void) const {return exists;}
+
+  // Whether the file is held in storage
+  bool IsStored(void) const {return storagefile != nullptr;}
 
   // Rename the file
   bool Rename(void); // Pick a filename automatically
@@ -192,6 +201,23 @@ protected:
 
   // Rename the file into a directory which already exists
   bool MoveTo(std::string filename, std::string &reason);
+
+  // Read, Write and OpenForUpdate for a file on disk
+  bool ReadDisk(u64 offset, void *buffer, size_t length, LengthType maxlength);
+  bool WriteDisk(u64 offset, const void *buffer, size_t length, LengthType maxlength);
+  bool OpenDiskForUpdate(std::string *reason);
+
+  // The file its storage gave, or null for one on disk
+  std::unique_ptr<StorageFile> storagefile;
+  std::string storedname;  // The name the set records for it
+
+  // Read and Write for a file held in storage
+  bool ReadStored(u64 offset, void *buffer, size_t length);
+  bool WriteStored(u64 offset, const void *buffer, size_t length);
+
+  // Refuse something a file held in storage cannot do, giving the reason when
+  // one is asked for and recording it otherwise
+  bool RefuseStored(const char *what, std::string *reason = 0);
 
 protected:
 #ifdef _WIN32

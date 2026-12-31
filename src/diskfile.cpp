@@ -209,7 +209,7 @@ static OVERLAPPED Overlapped(const u64 offset)
 
 // Write some data to disk
 
-bool DiskFile::Write(u64 _offset, const void *buffer, size_t length, LengthType maxlength)
+bool DiskFile::WriteDisk(u64 _offset, const void *buffer, size_t length, LengthType maxlength)
 {
   assert(hFile != INVALID_HANDLE_VALUE);
 
@@ -300,7 +300,7 @@ bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 
 // Open an existing file for both reading and writing
 
-bool DiskFile::OpenForUpdate(std::string *reason)
+bool DiskFile::OpenDiskForUpdate(std::string *reason)
 {
   assert(hFile == INVALID_HANDLE_VALUE);
 
@@ -342,7 +342,7 @@ bool DiskFile::OpenForUpdate(std::string *reason)
 
 // Read some data from disk
 
-bool DiskFile::Read(u64 _offset, void *buffer, size_t length, LengthType maxlength)
+bool DiskFile::ReadDisk(u64 _offset, void *buffer, size_t length, LengthType maxlength)
 {
   assert(hFile != INVALID_HANDLE_VALUE);
 
@@ -793,7 +793,7 @@ bool DiskFile::Create(std::string _filename, u64 _filesize)
 
 // Write some data to disk
 
-bool DiskFile::Write(u64 _offset, const void *buffer, size_t length, LengthType maxlength)
+bool DiskFile::WriteDisk(u64 _offset, const void *buffer, size_t length, LengthType maxlength)
 {
   assert(fd >= 0);
 
@@ -875,7 +875,7 @@ bool DiskFile::Open(const std::string &_filename, u64 _filesize)
 
 // Open an existing file for both reading and writing
 
-bool DiskFile::OpenForUpdate(std::string *reason)
+bool DiskFile::OpenDiskForUpdate(std::string *reason)
 {
   assert(fd < 0);
 
@@ -916,7 +916,7 @@ bool DiskFile::OpenForUpdate(std::string *reason)
 
 // Read some data from disk
 
-bool DiskFile::Read(u64 _offset, void *buffer, size_t length, LengthType maxlength)
+bool DiskFile::ReadDisk(u64 _offset, void *buffer, size_t length, LengthType maxlength)
 {
   assert(fd >= 0);
 
@@ -1252,8 +1252,68 @@ std::unique_ptr< std::list<std::string> > DiskFile::FindDirectories(std::string 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #endif
 
+DiskFile::DiskFile(ErrorLog *errorlog, std::string _filename, std::string _storedname,
+                   std::unique_ptr<StorageFile> _storagefile)
+: DiskFile(errorlog)
+{
+  filename = std::move(_filename);
+  storedname = std::move(_storedname);
+  storagefile = std::move(_storagefile);
+  filesize = storagefile->Size();
+  exists = true;
+}
+
+bool DiskFile::Read(u64 offset, void *buffer, size_t length, LengthType maxlength)
+{
+  return storagefile ? ReadStored(offset, buffer, length) : ReadDisk(offset, buffer, length, maxlength);
+}
+
+bool DiskFile::Write(u64 offset, const void *buffer, size_t length, LengthType maxlength)
+{
+  return storagefile ? WriteStored(offset, buffer, length) : WriteDisk(offset, buffer, length, maxlength);
+}
+
+bool DiskFile::OpenForUpdate(std::string *reason)
+{
+  return storagefile || OpenDiskForUpdate(reason);
+}
+
+bool DiskFile::ReadStored(u64 offset, void *buffer, size_t length)
+{
+  std::string reason;
+  if (storagefile->Read(offset, buffer, length, reason))
+    return true;
+
+  Failure(*this, ecFileReadFailed, filename) << "Could not read " << (u64)length << " bytes from " << storedname << " at offset " << offset << ": " << reason;
+  return false;
+}
+
+bool DiskFile::WriteStored(u64 offset, const void *buffer, size_t length)
+{
+  std::string reason;
+  if (storagefile->Write(offset, buffer, length, reason))
+    return true;
+
+  Failure(*this, ecFileWriteFailed, filename) << "Could not write " << (u64)length << " bytes to " << storedname << " at offset " << offset << ": " << reason;
+  return false;
+}
+
+bool DiskFile::RefuseStored(const char *what, std::string *reason)
+{
+  const std::string message = storedname + " is held in storage and cannot be " + what;
+  if (reason)
+    *reason = message;
+  else
+    Failure(*this, ecInternalError, filename) << message;
+
+  return false;
+}
+
 bool DiskFile::Open(void)
 {
+  if (storagefile)
+    return true;
+
   std::string _filename = filename;
 
   return Open(_filename);
@@ -1268,6 +1328,9 @@ bool DiskFile::Open(const std::string &_filename)
 
 bool DiskFile::Delete(void)
 {
+  if (storagefile)
+    return RefuseStored("deleted");
+
 #ifdef _WIN32
   assert(hFile == INVALID_HANDLE_VALUE);
 
@@ -1515,6 +1578,9 @@ bool DiskFile::MoveTo(std::string _filename, std::string &reason)
 
 bool DiskFile::Rename(std::string _filename)
 {
+  if (storagefile)
+    return RefuseStored("renamed");
+
   if (!CreateParentDirectory(_filename))
     return false;
 
@@ -1529,6 +1595,9 @@ bool DiskFile::Rename(std::string _filename)
 
 bool DiskFile::Rename(std::string _filename, std::string &reason)
 {
+  if (storagefile)
+    return RefuseStored("renamed", &reason);
+
   if (!CreateParentDirectory(_filename))
   {
     reason = "Could not create the directory for " + _filename;

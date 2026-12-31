@@ -341,8 +341,7 @@ public:
   Result Rebuild(const size_t memorylimit,
                  const u32 _nthreads,
                  const u32 _filethreads,
-                 const bool verifyafter,
-                 const bool inplacerepair)
+                 const bool verifyafter)
   {
     ClearLastError();
 
@@ -360,7 +359,7 @@ public:
 
     ApplyThreadCounts(_nthreads, _filethreads);
 
-    return RepairFiles(memorylimit, basepath, verifyafter, inplacerepair);
+    return RepairFiles(memorylimit, basepath, verifyafter);
   }
 
 private:
@@ -985,7 +984,7 @@ try
 
   state->repaired = true;
 
-  const Result result = impl->Rebuild(state->memorylimit, state->nthreads, state->filethreads, verifyafter, state->inplacerepair);
+  const Result result = impl->Rebuild(state->memorylimit, state->nthreads, state->filethreads, verifyafter);
 
   impl->ForgetDamagedRanges();
 
