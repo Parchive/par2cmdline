@@ -556,7 +556,7 @@ int test9() {
     return 1;
   if (test9_helper("par2 create -f65536 foo.par2 input1.txt input2.txt"))
     return 1;
-  if (test9_helper("par2 create -f65535 -c1 foo.par2 input1.txt input2.txt"))
+  if (test9_helper("par2 create -f65535 -c1 new.par2 input1.txt input2.txt"))
     return 1;
   if (test9_helper("par2 create -r5 --redundancy-size 1k foo.par2 input1.txt input2.txt"))
     return 1;
